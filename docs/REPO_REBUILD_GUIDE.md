@@ -14,9 +14,10 @@
 | 本 fork | `github.com/ufo1cn/ponwrt-ZN504-HG5585F` |
 | 上游 | `github.com/wuziwei/ponwrt-ZN504-HG5585F`（再上游源 `pbs05/ponwrt`） |
 | 包仓库（独立） | `github.com/ufo1cn/ponwrt-apk-repo`；索引分支 `repo`（主线）、`repo-wed`（WED 实验线） |
-| 分支 | `master`（主线固件）；`feat/wed-npu-offload-6.18`（WED/NPU 硬件卸载实验线） |
+| 分支 | `master`（主线固件，索引分支 `repo`）；`feat/wed-npu-offload-6.18`（WED/NPU 硬件卸载实验线，索引分支 `repo-wed`，增量清单见 4.3） |
 | 目标平台 | Airoha AN7581（en7581），内核 6.18，架构 `aarch64_cortex-a53` |
-| 出厂机型 | fiberhome_hg5585f-ct、fiberhome_hg5585f-ct-usb-sfp、nokia_xg-040g-md-ubi、znxt_zn504xg-d、fiberhome_hg5382a（口径见 `configs/devices/`） |
+| 主线机型（五台） | fiberhome_hg5585f-ct、fiberhome_hg5585f-ct-usb-sfp、nokia_xg-040g-md-ubi、znxt_zn504xg-d、fiberhome_hg5382a（口径见 `configs/devices/`） |
+| WED 机型（两台） | fiberhome_hg5585f-ct、fiberhome_hg5585f-ct-usb-sfp；WED/NPU 补丁与 dtsi 只覆盖这两台，其余三台不编 |
 
 > 远程认证、secrets、变量不在本文档记录明文；重建后在 GitHub 仓库 Settings 里按第 6 节重配。
 
@@ -102,9 +103,55 @@ target/linux/airoha/image/an7581.mk
 - **zram**：`kmod-zram` + `zram-swap` 预装全部机型，配 256MB、zstd、`vm.swappiness=20`。
 - **运行时调优**：`files/etc/sysctl.d/*`、hotplug RPS、`rc.local` 硬中断分核 / governor 锁 performance 等；上游 `rc.local` 里强插 `fe80::1` 走 br-lan 那段已删（污染多机型拓扑）。
 - **包流剥离内核构建**：三条包流 Configure 后删掉全部 `CONFIG_PACKAGE_kmod-*` 选择；预检拒绝 `$(LINUX_DIR)` / `KERNEL_MAKE` / `vmlinux` 形态的包；相关实现见 `scripts/kmod-closure.py`、`scripts/kmod-demand.py`、`scripts/pkg-name-map.sh`。
-- **WED/NPU 卸载**：不在 master，单独在 `feat/wed-npu-offload-6.18`（补丁 `952/953/954`、NPU dtsi、mt76 补丁）；该线固件只读 `repo-wed` 索引。
+- **WED/NPU 卸载**：不在 master，单独在 `feat/wed-npu-offload-6.18`；专属增量（内核补丁、mt76 补丁、NPU dtsi、内核开关、机型/工作流归属）见 4.3；该线固件只读 `repo-wed` 索引。
 
-### 4.3 签名与仓库归属
+### 4.3 WED/NPU 专属增量（只在 `feat/wed-npu-offload-6.18`，master 无；重建 WED 必须恢复）
+
+**内核补丁** `target/linux/airoha/patches-6.18/`：
+
+- `952-net-mediatek-wed-allow-airoha-ops-only.patch`
+- `953-net-airoha-add-an7581-wed-v1-tx-offload.patch`
+- `954-net-airoha-npu-mt7916-rx-and-hostadpt.patch`
+
+**mt76 无线驱动** `package/kernel/mt76/`：
+
+- `patches/120-mt76-npu-connac2-compat.patch`
+- `patches/121-mt7915-add-airoha-npu-rx-and-dual-pcie-wed.patch`
+- `Makefile`：在 `CONFIG_TARGET_airoha` 分支下追加 `CONFIG_MT7915_NPU=y`、`CONFIG_MT76_NPU=y`（同时进 `PKG_MAKE_FLAGS` 与 `NOSTDINC_FLAGS`）
+
+**设备树** `target/linux/airoha/dts/`：
+
+- 新增 `an7581-npu-mt7916.dtsi`（MT7916 NPU RX / 双 PCIe WED 节点）
+- `an7581-fiberhome-hg5585f-common.dtsi` 顶部 `#include "an7581-npu-mt7916.dtsi"`
+
+**内核开关** `target/linux/airoha/an7581/config-6.18`（相对 master 的增量符号）：
+
+- `CONFIG_NET_MEDIATEK_SOC_WED=y`
+- `CONFIG_NET_VENDOR_MEDIATEK=y`
+- `# CONFIG_NET_MEDIATEK_SOC is not set`
+- `# CONFIG_NET_MEDIATEK_STAR_EMAC is not set`
+- 注：`CONFIG_NET_AIROHA_NPU=y` 主线已有，**非** WED 专属，不要重复记。
+
+**机型与工作流归属**（`.github/workflows/fw-all.yml` 的 `build-wed`）：
+
+- 机型 `WED_ALL = ['fiberhome_hg5585f-ct', 'fiberhome_hg5585f-ct-usb-sfp']`
+- `source_ref: 'feat/wed-npu-offload-6.18'`（编 WED 自己的树）
+- `apk_repo_branch: 'repo-wed'`（固件索引只写 repo-wed，不进主线 repo）
+- `label: 'wed'`；产物默认只留本 run artifact，不写版本索引（见 fw-build 注释）
+
+### 4.4 非 WED 专属差异（重建 WED 时以最新 master 为准对齐，不要当成 WED 特性保留）
+
+WED 分支是从某个历史 master 拉出的实验线，树里还混着两分支各自演进、尚未回同步的差异。重建 WED 时，下列内容**先取最新 master 的版本**，再叠加 4.3 专属增量：
+
+- **包流归属演进**：`honk`/`luci-app-honk` 固件侧撤 `=m` 改 not set（走 extra 流）；`camwatch`/`triggerhappy`/`luci-app-audiorec`/`tempinfo`/`lucky`/`luci-app-lucky`/`appfilter`/`luci-app-appfilter` 归 incremental/extra 流；`luci-app-ponwrt-update` 改纯内置。
+- **kmod 修复**：`kmod-md` → `kmod-md-mod` + 配套 `CONFIG_KERNEL_MD*` / `ASYNC_*` 内核符号；`input-core` / `input-evdev` / `input-support` 输入设备系。
+- **4.1 四个公共防火墙 kmod 的 `=y`**：与主线同口径，两分支都要，不是 WED 独有。
+- **包流剥离内核构建**：三条包流（incremental/legacy/extra）的门槛与预检、`scripts/kmod-closure.py` / `kmod-demand.py` / `pkg-name-map.sh`、工具缓存与 mtime 归一化等，以最新 master 为准。
+- **用户态源码与文档**：`camlive.c`、`camwatch/*`、`luci-app-audiorec/Makefile`、README、`docs/FORK_CHANGES.md`，两分支对齐到最新 master。
+
+判断口径：凡是 4.3 列表里的文件/符号才是 WED/NPU 不可替代的；其余 diff 在重建时用 master 覆盖即可。
+
+### 4.5 签名与仓库归属
 
 - 全仓库同一把 `APK_SIGNING_PRIVATE_KEY`；公钥指纹 `d557dca1a8b8d30b48f7e4b910908342789d389a52db3d7225c6b72840eda4ed`。
 - **固件 `.itb` 进 apk-repo 的 GitHub Release**（tag `fw-<device>-r<run>-<commit>`），索引写 `meta/fw/<device>.json`；**固件不在 apk 包目录 / 包索引里**，必须跑过 `fw-publish` 才出现。
@@ -122,7 +169,11 @@ target/linux/airoha/image/an7581.mk
    - 4.1 的公共 kmod `.ko` 出现在各机型 rootfs（不只在 apk 仓）；
    - 机型预装清单与 `DEVICE_CAPS` 一致（工作流断言通过）；
    - 包流产物依赖闭包完整，无内核树依赖混进用户态包流。
-7. **WED 分支单独重建**：从 `master` 摘 WED/NPU 补丁集到 `feat/wed-npu-offload-6.18`，发布走 `repo-wed`，不并进主线。
+7. **WED 分支单独重建**（顺序不要反）：
+   1. 从对应基线的最新 `master` 切出 `feat/wed-npu-offload-6.18`（先继承主线全部用户态、包流与配置演进）；
+   2. 按 4.3 叠加 WED/NPU 专属增量：3 个内核补丁、mt76 2 个补丁与 `Makefile` 开关、NPU dtsi 及 common.dtsi 引用、`config-6.18` 的 WED/NPU 符号；
+   3. 按 4.4 核对用户态/包流归属，与最新 master 对齐，不要把未同步的旧差异当成 WED 特性固化；
+   4. `fw-all` 用 `targets=wed` 只编 CT / CT-USB-SFP 两台，`source_ref=feat/wed-npu-offload-6.18`、索引写 `repo-wed`；不并进主线。
 
 ## 6. 外部依赖（不在 git，重建后必须重配）
 
@@ -135,7 +186,7 @@ target/linux/airoha/image/an7581.mk
 
 - 重建时上游基线选哪个 tag / commit（与维护者确认，不自行挑最新）。
 - 4.1 四个刚内置的公共 kmod 是否全部保留 `=y`。
-- WED/NPU 补丁集与主线的取舍、`repo-wed` 是否仍启用。
+- WED/NPU 补丁集与主线的取舍、`repo-wed` 是否仍启用；WED 从哪个 master 基线切出、与主线落后多少，重建前与维护者确认。
 - 本文档未覆盖、或与实际仓库有出入的点，以仓库现状 + 人工交流为准。
 
 ## 8. 重建前应先导出的备份
@@ -145,6 +196,9 @@ target/linux/airoha/image/an7581.mk
 git format-patch upstream/master..master -o fork-patches/
 # 2) 整体差异（含新增/删除/修改/类型变更）
 git diff upstream/master..master > fork-overlay.patch
-# 3) 3.1 overlay 目录整份打包；本文档与 FORK_CHANGES.md 一并存档
+# 3) WED 分支相对 master 的专属增量（4.3 清单的实证来源）
+git format-patch master..feat/wed-npu-offload-6.18 -o wed-patches/
+git diff master..feat/wed-npu-offload-6.18 > wed-overlay.patch
+# 4) 3.1 overlay 目录整份打包；本文档与 FORK_CHANGES.md 一并存档
 # 备份存放位置：独立私有仓库 / GitHub Release，不要放在将被重建的 fork 内
 ```
