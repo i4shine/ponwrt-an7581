@@ -197,9 +197,24 @@ get_status() {
 			break
 		fi
 	done
-	# Fall back to the version string inside the firmware blob named by DTS.
-	if [ -z "$npu_ver" ] && [ -n "$npu_fw" ] && [ -f "$npu_fw" ]; then
-		npu_ver=$(strings "$npu_fw" 2>/dev/null | grep -oE '([0-9]+\.[0-9]+\.[0-9]+-)?TLB[0-9.]+[-_v0-9]*' | head -1)
+	# Firmware-blob fallback. Prefer the DTS-named image; when DTS carries
+	# no firmware-name, fall back to the MT7916-specific rv32 image first and
+	# then the generic EN7581 one.
+	local fw_candidate=""
+	if [ -n "$npu_fw" ]; then
+		fw_candidate="$npu_fw"
+	else
+		local f
+		for f in /lib/firmware/airoha/*MT7916*rv32.bin /lib/firmware/airoha/*rv32.bin; do
+			[ -f "$f" ] && { fw_candidate="$f"; break; }
+		done
+	fi
+
+	if [ -z "$npu_ver" ] && [ -n "$fw_candidate" ] && [ -f "$fw_candidate" ]; then
+		npu_ver=$(strings "$fw_candidate" 2>/dev/null | grep -oE '([0-9]+\.[0-9]+\.[0-9]+-)?TLB[0-9.]+[-_v0-9]*' | head -1)
+		# Some vendor rv32 blobs carry no parseable TLB tag; show the image
+		# file name rather than leaving the panel on Unknown.
+		[ -z "$npu_ver" ] && npu_ver=$(basename "$fw_candidate")
 	fi
 	[ -z "$npu_ver" ] && npu_ver="Unknown"
 
@@ -219,7 +234,17 @@ get_status() {
 		npu_clock=$(cat /sys/kernel/debug/clk/npu/clk_rate 2>/dev/null || echo 0)
 	fi
 
-	local npu_cores=$(grep -c "airoha-npu-wdt" /proc/interrupts 2>/dev/null || echo 0)
+	# Prefer the authoritative core count exported by the driver (941-01
+	# num_cores = ARRAY_SIZE(npu->cores)); fall back to the WDT interrupt
+	# count only when the sysfs attribute is absent.
+	local npu_cores=0
+	for npu_dev in /sys/bus/platform/devices/*.npu; do
+		if [ -r "$npu_dev/num_cores" ]; then
+			npu_cores=$(cat "$npu_dev/num_cores" 2>/dev/null)
+			[ -n "$npu_cores" ] && break
+		fi
+	done
+	[ -z "$npu_cores" ] && npu_cores=$(grep -c "airoha-npu-wdt" /proc/interrupts 2>/dev/null || echo 0)
 
 	local offload_bound=$(cat /sys/kernel/debug/ppe/bind 2>/dev/null | grep -c "^[0-9a-fA-F]")
 	local offload_total=$(cat /sys/kernel/debug/ppe/entries 2>/dev/null | grep -c "^[0-9a-fA-F]")
