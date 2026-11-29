@@ -198,3 +198,36 @@ LuCI 的 Airoha NPU 页面（`luci-app-airoha-npu`）可查看 NPU 侧状态。
 - 主排查报告：`5585F-手机连上AP即断开排查.md`（第六节主线对照闭环、第七节代码归因、第八节上游溯源、第九节可行性评估）。
 - 954 补丁导出：`repos/main-r59/954-npu-rx.patch`。
 - 主线 / WED 镜像与基线快照路径见主报告"留存文件与回滚"一节。
+
+---
+
+## 9. `wed_enable` 默认开启可行性评估（2026-11-29，静态代码 + 配置核对）
+
+> 结论：**不建议把 AN7581 纳入默认 `wed_enable=Y`；保持当前默认关（N）是保护性的。** 本节回答"出厂默认打开 `wed_enable` 会不会就正常"。
+
+### 9.1 链路前提（后端能否挂上）——已齐备
+- 内核 `an7581/config-6.18` 已开 `CONFIG_NET_MEDIATEK_SOC_WED=y`、`CONFIG_NET_AIROHA_NPU=y`；`airoha_wed.o` 会被编译进 airoha-eth。
+- DTS `an7581-npu-mt7916.dtsi` 已定义 `wed0/wed1` + `wdma0/wdma1`，并在 `&eth { airoha,wed = <&wed0>, <&wed1>; }` 挂接。
+- 953 在 `airoha_probe` 调 `airoha_wed_init()`：从 DTS 解析 WED/WDMA 资源建 `hw_list`，计数大于 0 时把全局 `mtk_soc_wed_ops` 指向 `airoha_wed_ops`。
+- 因此 `wed_enable=Y` 后，`mt7915e` 走 WED TX 时后端在本机**有机会 attach 成功**，不会因缺 DTS 节点或缺编译开关直接 `-ENODEV`。
+
+### 9.2 正确性风险（能 attach ≠ 卸载报文正确）——未验证
+- 953 `airoha_wed.c` 是本地移植的 AN7581 WED v1 **TX-only** 后端；`rx_ring_setup` 直接返回 `-EOPNOTSUPP`。
+- WED/WDMA/WPDMA 寄存器镜像、TX BM 初始化、PPE FOE 的 NBQ 编码均为实验实现，**未上机做过下行转发 / 吞吐实证**；attach 成功不代表 TX 卸载报文正确。
+- 上游成熟 WED 用例集中在 mt7996 / mt7986；mt7915 / 7916 这套后端属本地实验代码，无上游成熟实现可对照。
+
+### 9.3 与当前无线故障的关系——两条独立路径
+- 已坐实故障是 **NPU RX（954 hostadpt 回注环）** 未跑通；WED TX（953）与 NPU RX（954）是两条独立路径。
+- 默认开 `wed_enable` **既不修复 RX 断连，也不改善 RX 计数**；在 RX 缺陷未修前，无线整体仍不可用。
+- 模块参数只在 probe 阶段读取一次，不支持在线热切换；默认带开后若 TX 后端行为异常，排障面更大。
+
+### 9.4 处置建议
+- 出厂保持 `wed_enable` 关：mt76 Makefile 的 `MODPARAMS.mt7915e:=wed_enable=Y` 条件**不把 AN7581 纳入**（现状如此，属保护）。
+- 仅在 RX 已回退原生 mac80211、且单独验证过下行 TX 转发 / 吞吐的前提下，按第 4 节手动开 TX 卸载做实验；不要出厂默认带开。
+- 触发再评估的条件：953 TX 后端上机验证通过、且上游出现成熟的 mt7915 / 7916 WED 实现后，再讨论默认开启。
+
+### 9.5 非卸载类问题修复记录（两线已落地，与无线 NPU RX 无关）
+- **NPU 状态页 Cores**：rpcd 脚本改为优先读驱动导出的 `num_cores` sysfs 属性，WDT 中断计数仅作回退（此前中断计数口径不准）。
+- **NPU 状态页 Firmware Unknown**：DTS 缺 `firmware-name` 时，兜底遍历 `/lib/firmware/airoha/`，先取 MT7916 专用 rv32 镜像再取通用镜像；固件无 TLB 版本串时展示文件名，不再停在 Unknown。
+- **ttyd 网页终端启动即退**：feed 仍为 ttyd 1.7.7-r1、未合并 tsl0922/ttyd#1589；libwebsockets 5.1 foreign libuv 模式下 `lws_service(ctx,0)` 不再驱动事件循环。已在 `package/utils/ttyd/` 放覆盖包，200 补丁按 #1589 改为 `uv_run(server->loop, UV_RUN_DEFAULT)`，复用本机已编 libuv，不降级 lws。
+- 上述改动已分别提交到 `master` 与 `feat/wed-npu-offload-6.18` 两线；无线 NPU RX 卸载（954 / 121 自研环）仍按第 8 节交接指引等待上游 / ABI 依据，不在本轮修复范围。
