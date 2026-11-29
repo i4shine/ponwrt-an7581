@@ -1,7 +1,7 @@
 # 无线 WED 卸载开启说明（WED/NPU 实验线）
 
 > 适用分支：`feat/wed-npu-offload-6.18`（索引包仓 `repo-wed`）；适用机型：`fiberhome_hg5585f-ct`、`fiberhome_hg5585f-ct-usb-sfp`。主线 `master` 不走这套 NPU/WED 后端，本文不适用。
-> 一句话结论：**无线 WED TX 卸载由 `mt7915e` 模块参数 `wed_enable` 控制；上游驱动默认关闭，固件出厂未带该参数。需要在终端里把参数写进持久化配置文件，再重载模块或重启生效。**
+> 一句话结论：**无线 WED TX 卸载由 `mt7915e` 模块参数 `wed_enable` 控制；本 WED 分支固件已默认带 `wed_enable=Y`（mt76 Makefile 把 AN7581 纳入默认条件），用于上机试开硬件卸载。若需关闭，按第 5 节写 `wed_enable=N` 持久化覆盖；参数只在 probe 读取一次，改动需重载模块或重启生效。**
 
 ---
 
@@ -18,8 +18,8 @@
 ## 2. 固件默认情况（实证口径）
 
 - WED 线固件的 `mt7915e.ko` 已编入 Airoha NPU / WED 后端代码；NPU 固件在 `/lib/firmware/airoha/`（`en7581_MT7916_npu_rv32.bin`、`en7581_MT7916_npu_data.bin` 等）；内核已开启 `CONFIG_NET_MEDIATEK_SOC_WED=y`。
-- **但 `/etc/modules.d/mt7915e` 里只有裸模块名 `mt7915e`，没有带 `wed_enable=Y`**；上游驱动 `wed_enable` 为 `static bool`，默认 `false`。
-- 因此出厂状态下，无线 WED TX 大概率未由参数打开；是否已被其他路径强制启用，以上机读取第 3 节的状态为准。
+- **本分支由 mt76 Makefile 的 `MODPARAMS.mt7915e:=wed_enable=Y` 把 AN7581 纳入默认条件**，打包出的 `/etc/modules.d/mt7915e` 会带上 `wed_enable=Y`；上游驱动 `wed_enable` 本身默认 `false`，是本分支在包层默认带开。
+- 因此出厂默认即尝试打开无线 WED TX；后端能否 attach 成功、卸载报文是否正确，以上机读取第 3/6 节状态与 dmesg 为准（风险见第 9 节）。
 - 终端入口：LuCI 菜单已内置 `luci-app-ttyd` 网页终端（绑 LAN，用路由器账号登录）；也可直接 SSH 到路由器。
 
 ## 3. 查看当前状态
@@ -186,7 +186,7 @@ LuCI 的 Airoha NPU 页面（`luci-app-airoha-npu`）可查看 NPU 侧状态。
 ### 8.8 短期规避（不等上游，先恢复可用无线）
 - DTS 摘掉无线节点的 `airoha,npu` 挂钩，或编译关闭 `CONFIG_MT7915_NPU` / `CONFIG_MT76_NPU`、不编 hostadpt 环；`mt7915e` 回退原生 mac80211 RX。
 - **注意**：不要整禁 `&npu` 节点——有线 PPE 流卸载也依赖 `airoha_npu`。
-- 规避后无线 RX 路径与主线等价；固件仍残留 953 WED TX 实验代码（`wed_enable` 默认关，不主动生效）。要一个无实验残留的干净固件，直接使用主线镜像。
+- 规避后无线 RX 路径与主线等价；固件仍残留 953 WED TX 实验代码（本分支默认带 `wed_enable=Y` 试测，可按第 5 节关回原生路径）。要一个无实验残留的干净固件，直接使用主线镜像。
 
 ### 8.9 修复验收标准
 - 手机关联成功（hostapd `AP-STA-CONNECTED`）并拿到 DHCP 租约；
@@ -203,7 +203,7 @@ LuCI 的 Airoha NPU 页面（`luci-app-airoha-npu`）可查看 NPU 侧状态。
 
 ## 9. `wed_enable` 默认开启可行性评估（2026-11-29，静态代码 + 配置核对）
 
-> 结论：**不建议把 AN7581 纳入默认 `wed_enable=Y`；保持当前默认关（N）是保护性的。** 本节回答"出厂默认打开 `wed_enable` 会不会就正常"。
+> 本节为 2026-11-29 静态代码 + 配置核对；初版结论为"不建议默认开"。同日决策已改为：**WED 实验分支默认带 `wed_enable=Y` 上机试测**（见 9.4 更新），9.2/9.3 列出的风险在实测中仍需逐项核对。
 
 ### 9.1 链路前提（后端能否挂上）——已齐备
 - 内核 `an7581/config-6.18` 已开 `CONFIG_NET_MEDIATEK_SOC_WED=y`、`CONFIG_NET_AIROHA_NPU=y`；`airoha_wed.o` 会被编译进 airoha-eth。
@@ -221,10 +221,10 @@ LuCI 的 Airoha NPU 页面（`luci-app-airoha-npu`）可查看 NPU 侧状态。
 - 默认开 `wed_enable` **既不修复 RX 断连，也不改善 RX 计数**；在 RX 缺陷未修前，无线整体仍不可用。
 - 模块参数只在 probe 阶段读取一次，不支持在线热切换；默认带开后若 TX 后端行为异常，排障面更大。
 
-### 9.4 处置建议
-- 出厂保持 `wed_enable` 关：mt76 Makefile 的 `MODPARAMS.mt7915e:=wed_enable=Y` 条件**不把 AN7581 纳入**（现状如此，属保护）。
-- 仅在 RX 已回退原生 mac80211、且单独验证过下行 TX 转发 / 吞吐的前提下，按第 4 节手动开 TX 卸载做实验；不要出厂默认带开。
-- 触发再评估的条件：953 TX 后端上机验证通过、且上游出现成熟的 mt7915 / 7916 WED 实现后，再讨论默认开启。
+### 9.4 处置口径（2026-11-29 决策更新）
+- **决策：WED 分支默认把 AN7581 纳入 `wed_enable=Y`**——mt76 Makefile 的 `MODPARAMS.mt7915e:=wed_enable=Y` 条件加入 `CONFIG_TARGET_airoha_an7581`，实验线上机试开 TX WED 硬件卸载。主线 `master` 不纳入该条件，保持原生 mac80211 路径。
+- 风险仍成立（见 9.2/9.3）：953 TX 后端未做过下行转发 / 吞吐实证，attach 成功不等于卸载报文正确；默认开不修复 NPU RX 断连。上机后若 TX 转发异常，按第 5 节写 `wed_enable=N` 持久化回退到原生路径。
+- 再评估条件：953 TX 后端上机验证通过、且上游出现成熟的 mt7915 / 7916 WED 实现后，再决定是否长期保留默认开。
 
 ### 9.5 非卸载类问题修复记录（两线已落地，与无线 NPU RX 无关）
 - **NPU 状态页 Cores**：rpcd 脚本改为优先读驱动导出的 `num_cores` sysfs 属性，WDT 中断计数仅作回退（此前中断计数口径不准）。
