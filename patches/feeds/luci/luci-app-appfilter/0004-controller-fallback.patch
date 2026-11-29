@@ -1,0 +1,43 @@
+diff --git a/luasrc/controller/appfilter.lua b/luasrc/controller/appfilter.lua
+index 0000000..0000000 100644
+--- a/luasrc/controller/appfilter.lua
++++ b/luasrc/controller/appfilter.lua
+@@ -131,3 +131,3 @@ function user_status()
+ 	local visit_obj=utl.ubus("appfilter", "visit_list", {});
+-	local user_array=visit_obj.dev_list
++	local user_array=(visit_obj and visit_obj.dev_list) or {}
+ 	local history={}
+@@ -328,2 +328,9 @@ function set_app_filter_base()
+ 	local resp_obj=utl.ubus("appfilter", "set_app_filter_base", req_obj);
++	local sys = require "luci.sys"
++	local uc = require "luci.model.uci".cursor()
++	if enable == "1" and (uc:get("appfilter", "global", "auto_disable_offload") or "1") == "1" then
++		sys.call("/usr/bin/oaf-offload on >/dev/null 2>&1")
++	elseif enable == "0" and (uc:get("appfilter", "global", "auto_restore_offload") or "0") == "1" then
++		sys.call("/usr/bin/oaf-offload restore >/dev/null 2>&1")
++	end
+ 	luci.http.write_json(resp_obj);
+@@ -350,7 +350,8 @@ function disable_flow_offloading()
+ function disable_flow_offloading()
+ 	local json = require "luci.jsonc"
+ 	llog("disable flow offloading");
+ 	luci.http.prepare_content("application/json")
+-	local resp_obj=utl.ubus("appfilter", "disable_flow_offloading", {});
+-	luci.http.write_json(resp_obj);
++	local sys = require "luci.sys"
++	local rc = sys.call("/usr/bin/oaf-offload on >/dev/null 2>&1")
++	luci.http.write_json({ code = rc == 0 and 0 or -1, message = rc == 0 and "ok" or "failed" })
+ end
+@@ -566,9 +566,9 @@ function get_feature_class_list()
+ 	req_obj.data = {}
+ 
+-	local resp_obj = utl.ubus("fwx", "common", req_obj)
++	local resp_obj = utl.ubus("appfilter", "class_list", {})
+ 
+-	if resp_obj and resp_obj.code == 2000 and resp_obj.data then
+-		luci.http.write(json.stringify(resp_obj.data))
++	if resp_obj and resp_obj.class_list then
++		luci.http.write(json.stringify(resp_obj))
+ 	else
+ 		luci.http.write(json.stringify({class_list = {}}))
+ 	end

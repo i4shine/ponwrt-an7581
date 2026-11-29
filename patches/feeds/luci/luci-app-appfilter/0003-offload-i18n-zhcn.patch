@@ -1,0 +1,47 @@
+diff --git a/po/zh_Hans/appfilter.po b/po/zh_Hans/appfilter.po
+index d0b30ae..94c80f6 100644
+--- a/po/zh_Hans/appfilter.po
++++ b/po/zh_Hans/appfilter.po
+@@ -817,3 +817,42 @@ msgstr "禁用硬件加速（HNAT/ECM）和流加速，以确保应用过滤功
+ 
+ msgid "Current hardware acceleration module is not disabled, which may affect filtering functionality. For better filtering results, please disable the acceleration module in Advanced Settings."
+ msgstr "当前未关闭加速模块，可能影响过滤功能，为了更好的过滤效果，请在高级设置中关闭加速模块。"
++
++msgid "Auto-disable offload on OAF start"
++msgstr "OAF 启动时自动关闭硬件卸载"
++
++msgid "When the OAF service starts, automatically disable hardware flow offloading so application filtering can see the traffic."
++msgstr "OAF 服务启动时自动关闭硬件流卸载，以便应用过滤能够检测到流量。"
++
++msgid "Auto-restore offload on OAF stop"
++msgstr "OAF 停止时自动恢复硬件卸载"
++
++msgid "When the OAF service stops, automatically restore the saved hardware offloading settings. Leave off to restore manually."
++msgstr "OAF 服务停止时自动恢复已保存的硬件卸载设置；关闭后需手动恢复。"
++
++msgid "Offload Status"
++msgstr "卸载状态"
++
++msgid "Hardware Offloading"
++msgstr "硬件卸载"
++
++msgid "Disable Offloading"
++msgstr "关闭卸载"
++
++msgid "Restore Offloading"
++msgstr "恢复卸载"
++
++msgid "Disable hardware offloading so OAF can filter traffic?"
++msgstr "是否关闭硬件卸载，以便 OAF 过滤流量？"
++
++msgid "Restore the saved hardware offloading settings?"
++msgstr "是否恢复已保存的硬件卸载设置？"
++
++msgid "Done"
++msgstr "完成"
++
++msgid "Failed"
++msgstr "失败"
++
++msgid "saved original"
++msgstr "（已保存原值）"

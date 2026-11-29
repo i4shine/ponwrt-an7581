@@ -21,6 +21,19 @@ add_list firewall.@zone[1].network='wan_6'
 commit firewall
 EOF
 
+# 1.1.1 OAF 与硬件卸载互斥让路默认开关（仅在 appfilter 配置已存在时预置；已存在的用户选择不覆盖）
+# auto_disable_offload=1：OAF 守护启动时自动关闭硬件卸载（oaf-offload on）
+# auto_restore_offload=0：停止/退出 OAF 时不自动恢复，由界面手动恢复（oaf-offload restore）
+if [ -f /etc/config/appfilter ]; then
+    [ -z "$(uci -q get appfilter.global.auto_disable_offload)" ] && uci -q set appfilter.global.auto_disable_offload='1'
+    [ -z "$(uci -q get appfilter.global.auto_restore_offload)" ] && uci -q set appfilter.global.auto_restore_offload='0'
+    # 上游模板 global 段未列 app_filter_mode / user_mode，oafd 读到空串会报
+    # "uci: Entry not found" 并向数值型 sysfs 节点写空串返回 EINVAL；补默认 0 兜底消除启动噪音
+    [ -z "$(uci -q get appfilter.global.app_filter_mode)" ] && uci -q set appfilter.global.app_filter_mode='0'
+    [ -z "$(uci -q get appfilter.global.user_mode)" ] && uci -q set appfilter.global.user_mode='0'
+    uci -q commit appfilter
+fi
+
 
 # 1.2 预置 LuCI 默认主题为 Vantage 主题（并注册主题列表）
 uci -q batch <<EOF
@@ -239,7 +252,7 @@ echo "log-facility=/dev/null" >> /etc/dnsmasq.conf
 # 9. 烽火 (FiberHome) PON 认证与双核代理配置跨版本升级自动保护机制
 # 将关键路径加入 /etc/sysupgrade.conf，防止固件升级抹除认证数据与代理配置
 SYSUPGRADE_CONF="/etc/sysupgrade.conf"
-for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/usr/sbin/backup-fiberhome-pon.sh" "/usr/sbin/restore-fiberhome-pon.sh" "/etc/sing-box" "/etc/honk" "/etc/config/honk" "/usr/bin/sb-honk" "/usr/bin/sb-bonk"; do
+for path in "/etc/config/pon" "/etc/fiberhome_pon_backup.uci" "/etc/fiberhome_pon_info.txt" "/usr/sbin/backup-fiberhome-pon.sh" "/usr/sbin/restore-fiberhome-pon.sh" "/etc/sing-box" "/etc/honk" "/etc/config/honk" "/usr/bin/sb-honk" "/usr/bin/sb-bonk" "/etc/oaf-offload.state"; do
     if ! grep -q "^$path" "$SYSUPGRADE_CONF" 2>/dev/null; then
         echo "$path" >> "$SYSUPGRADE_CONF"
     fi
