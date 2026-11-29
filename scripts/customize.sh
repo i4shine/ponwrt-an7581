@@ -129,28 +129,43 @@ if [ -d "./feeds/pon_userspace" ]; then
 fi
 
 # 8.1 标准 feed（packages / luci）上的本地补丁：OAF ↔ 硬件卸载互斥控制
-#     补丁目录与 feed 包目录一一对应。
+#     补丁目录与 feed 包目录一一对应。补丁失配必须硬失败，不能静默跳过、
+#     否则会编出不带让路逻辑的旧包（增量 #92 实证：补丁未落地但 job 仍 success）。
 apply_feed_patch() {
     local feed_dir="$1" patch_dir="$2"
     if [ ! -d "$feed_dir" ]; then
-        echo "[WARN] feed 目录不存在，跳过补丁：$feed_dir"
-        return 0
+        echo "::error::feed 目录不存在，补丁中止：$feed_dir"
+        exit 1
     fi
     if [ ! -d "$patch_dir" ]; then
-        echo "[WARN] 补丁目录不存在：$patch_dir"
-        return 0
+        echo "::error::补丁目录不存在：$patch_dir"
+        exit 1
     fi
+    local p
     for p in "$patch_dir"/*.patch; do
         [ -f "$p" ] || continue
         echo "--> Applying $(basename "$p") to ${feed_dir##*/}..."
-        ( cd "$feed_dir" && git apply --check "$p" 2>/dev/null && git apply "$p" ) \
-            || echo "[WARN] $(basename "$p") 未应用（可能已应用或上下文不匹配）"
+        ( cd "$feed_dir" && git apply --check "$p" && git apply "$p" ) \
+            || { echo "::error::补丁未应用（上下文失配 / 已应用 / 路径错误）：$(basename "$p")"; exit 1; }
     done
 }
 
 # 标准 feed 源码树保留仓内分组子目录：packages 按 net/ 分组，luci 按 applications/ 分组。
 apply_feed_patch "./feeds/packages/net/open-app-filter" "$TOP_DIR/patches/feeds/packages/open-app-filter"
 apply_feed_patch "./feeds/luci/applications/luci-app-appfilter" "$TOP_DIR/patches/feeds/luci/luci-app-appfilter"
+
+# 硬校验：补丁关键标记必须真实落地到 feed 源码树，缺失直接失败，不把旧包带进产物。
+OAF_PKG="./feeds/packages/net/open-app-filter"
+[ -f "$OAF_PKG/files/oaf-offload" ] || { echo "::error::$OAF_PKG/files/oaf-offload 未随补丁落地"; exit 1; }
+[ -f "$OAF_PKG/files/appfilter.init" ] || { echo "::error::$OAF_PKG/files/appfilter.init 未随补丁落地"; exit 1; }
+grep -q './files/oaf-offload' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 ./files/oaf-offload"; exit 1; }
+grep -q './files/appfilter.init' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 ./files/appfilter.init"; exit 1; }
+
+OAF_LUCI="./feeds/luci/applications/luci-app-appfilter"
+grep -q 'oaf_offload' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 oaf_offload leaf"; exit 1; }
+grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
+echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件均已落地"
+
 ./scripts/feeds install -p packages -f || true
 ./scripts/feeds install -p luci -f || true
 

@@ -1,24 +1,52 @@
-diff --git a/files/appfilter.init b/files/appfilter.init
-index f5b4de7..2bb32d6 100644
---- a/files/appfilter.init
-+++ b/files/appfilter.init
-@@ -6,6 +6,9 @@ OAFD_BIN="/usr/bin/oafd"
- FEATURE_FILE="/tmp/feature.cfg"
+diff --git a/Makefile b/Makefile
+index 0ec6c11..14c42e3 100644
+--- a/Makefile
++++ b/Makefile
+@@ -62,7 +62,7 @@ define Package/appfilter/install
+ 	$(INSTALL_DIR) $(1)/etc/config $(1)/etc/init.d
+ 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/open-app-filter/files/appfilter.config $(1)/etc/config/appfilter
+ 	$(INSTALL_CONF) $(PKG_BUILD_DIR)/open-app-filter/files/user_info.config $(1)/etc/config/user_info
+-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/open-app-filter/files/appfilter.init $(1)/etc/init.d/appfilter
++	$(INSTALL_BIN) ./files/appfilter.init $(1)/etc/init.d/appfilter
+ endef
  
- stop_service(){
+ $(eval $(call KernelPackage,oaf))
+diff --git a/files/appfilter.init b/files/appfilter.init
+new file mode 100644
+index 0000000..2bb32d6
+--- /dev/null
++++ b/files/appfilter.init
+@@ -0,0 +1,33 @@
++#!/bin/sh /etc/rc.common
++
++START=96
++USE_PROCD=1
++OAFD_BIN="/usr/bin/oafd"
++FEATURE_FILE="/tmp/feature.cfg"
++
++stop_service(){
 +	if [ "$(uci -q get appfilter.global.auto_restore_offload)" = "1" ] && [ -x /usr/bin/oaf-offload ]; then
 +		/usr/bin/oaf-offload restore
 +	fi
- 	killall -9 oafd
- }
- 
-@@ -18,6 +21,9 @@ start_service(){
- 		cp /etc/appfilter/feature_cn.cfg /etc/appfilter/feature.cfg
- 	fi
- 	hnat.sh 1
++	killall -9 oafd
++}
++
++start_service(){
++	test -f $FEATURE_FILE &&{
++		rm $FEATURE_FILE
++	}
++
++	if [ ! -f /etc/appfilter/feature.cfg ]; then
++		cp /etc/appfilter/feature_cn.cfg /etc/appfilter/feature.cfg
++	fi
++	hnat.sh 1
 +	if [ "$(uci -q get appfilter.global.auto_disable_offload)" = "1" ] && [ -x /usr/bin/oaf-offload ]; then
 +		/usr/bin/oaf-offload on
 +	fi
- 	ln -s /etc/appfilter/feature.cfg $FEATURE_FILE
- 	procd_open_instance
- 	procd_set_param respawn 60 5 5
++	ln -s /etc/appfilter/feature.cfg $FEATURE_FILE
++	procd_open_instance
++	procd_set_param respawn 60 5 5
++	procd_set_param stderr 1
++	procd_set_param command "$OAFD_BIN"
++	procd_close_instance
++}
