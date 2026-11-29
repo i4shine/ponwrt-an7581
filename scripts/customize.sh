@@ -141,11 +141,17 @@ apply_feed_patch() {
         echo "::error::补丁目录不存在：$patch_dir"
         exit 1
     fi
-    local p
+    # feed 包是外层 feed git 仓的二级子目录（packages/net/<pkg>、luci/applications/<pkg>）。
+    # git apply 把补丁路径相对仓根解析：若在子目录里执行，仓根下不存在的目标会被
+    # "Skipped patch" 且退出码仍为 0（run #93 实证：静默跳过、文件不落盘）。
+    # 因此切到 feed 仓根执行，并用 --directory 显式指到包子目录。
+    local feed_root rel_dir p
+    feed_root=$(dirname "$(dirname "$feed_dir")")
+    rel_dir=${feed_dir#"$feed_root/"}
     for p in "$patch_dir"/*.patch; do
         [ -f "$p" ] || continue
         echo "--> Applying $(basename "$p") to ${feed_dir##*/}..."
-        ( cd "$feed_dir" && git apply --check "$p" && git apply "$p" ) \
+        ( cd "$feed_root" && git apply --check --directory="$rel_dir" "$p" && git apply --directory="$rel_dir" "$p" ) \
             || { echo "::error::补丁未应用（上下文失配 / 已应用 / 路径错误）：$(basename "$p")"; exit 1; }
     done
 }
