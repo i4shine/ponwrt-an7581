@@ -24,7 +24,7 @@ index 23de927..9f453c0 100644
 +                var off = (d.flow_offloading == '1' || d.flow_offloading == 1) ? 'on' : 'off';
 +                var hw = (d.flow_offloading_hw == '1' || d.flow_offloading_hw == 1) ? 'on' : 'off';
 +                document.getElementById('offloadStatus').textContent =
-+                    'flow_offloading=' + off + ', hw=' + hw + ', fullcone=' + d.fullcone + (d.saved ? ' (saved original)' : '');
++                    'flow_offloading=' + off + ', hw=' + hw + ', fullcone=' + d.fullcone + (d.saved ? ' <%:(saved original)%>' : '');
 +            });
 +        }
 +

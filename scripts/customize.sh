@@ -170,7 +170,8 @@ grep -q './files/appfilter.init' "$OAF_PKG/Makefile" || { echo "::error::appfilt
 OAF_LUCI="./feeds/luci/applications/luci-app-appfilter"
 grep -q 'oaf_offload' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 oaf_offload leaf"; exit 1; }
 grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
-echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件均已落地"
+grep -q 'msgid "saved original"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含让路中文条目"; exit 1; }
+echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件 / 中文条目均已落地"
 
 ./scripts/feeds install -p packages -f || true
 ./scripts/feeds install -p luci -f || true
