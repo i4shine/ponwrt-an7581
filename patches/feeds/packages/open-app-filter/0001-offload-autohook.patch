@@ -1,0 +1,24 @@
+diff --git a/files/appfilter.init b/files/appfilter.init
+index f5b4de7..2bb32d6 100644
+--- a/files/appfilter.init
++++ b/files/appfilter.init
+@@ -6,6 +6,9 @@ OAFD_BIN="/usr/bin/oafd"
+ FEATURE_FILE="/tmp/feature.cfg"
+ 
+ stop_service(){
++	if [ "$(uci -q get appfilter.global.auto_restore_offload)" = "1" ] && [ -x /usr/bin/oaf-offload ]; then
++		/usr/bin/oaf-offload restore
++	fi
+ 	killall -9 oafd
+ }
+ 
+@@ -18,6 +21,9 @@ start_service(){
+ 		cp /etc/appfilter/feature_cn.cfg /etc/appfilter/feature.cfg
+ 	fi
+ 	hnat.sh 1
++	if [ "$(uci -q get appfilter.global.auto_disable_offload)" = "1" ] && [ -x /usr/bin/oaf-offload ]; then
++		/usr/bin/oaf-offload on
++	fi
+ 	ln -s /etc/appfilter/feature.cfg $FEATURE_FILE
+ 	procd_open_instance
+ 	procd_set_param respawn 60 5 5

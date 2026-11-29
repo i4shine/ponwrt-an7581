@@ -1,0 +1,63 @@
+diff --git a/luasrc/controller/appfilter.lua b/luasrc/controller/appfilter.lua
+index 6289529..80db335 100644
+--- a/luasrc/controller/appfilter.lua
++++ b/luasrc/controller/appfilter.lua
+@@ -51,6 +51,8 @@ function index()
+ 	entry({"admin", "network", "set_app_filter_adv"}, call("set_app_filter_adv"), nil).leaf = true
+ 	entry({"admin", "network", "disable_flow_offloading"}, call("disable_flow_offloading"), nil).leaf = true
+ 	entry({"admin", "network", "cmd"}, call("handle_cmd"), nil).leaf = true
++	entry({"admin", "network", "oaf_offload"}, call("oaf_offload"), nil).leaf = true
++	entry({"admin", "network", "oaf_offload_auto"}, call("oaf_offload_auto"), nil).leaf = true
+ 
+ 
+ 	entry({"admin", "appfilter", "feature", "info"}, call("get_feature_info"), nil).leaf = true
+@@ -355,6 +357,49 @@ function disable_flow_offloading()
+ 	luci.http.write_json(resp_obj);
+ end
+ 
++function oaf_offload()
++	luci.http.prepare_content("application/json")
++	local sys = require "luci.sys"
++	local fs = require "nixio.fs"
++	local uci = require "luci.model.uci"
++	local action = luci.http.formvalue("action")
++
++	if action == "status" then
++		local u = uci.cursor()
++		luci.http.write_json({
++			code = 0,
++			data = {
++				flow_offloading = u:get("firewall", "@defaults[0]", "flow_offloading") or "0",
++				flow_offloading_hw = u:get("firewall", "@defaults[0]", "flow_offloading_hw") or "0",
++				fullcone = u:get("firewall", "@defaults[0]", "fullcone") or "0",
++				saved = fs.access("/etc/oaf-offload.state") and true or false,
++				auto_disable_offload = u:get("appfilter", "global", "auto_disable_offload") or "1",
++				auto_restore_offload = u:get("appfilter", "global", "auto_restore_offload") or "0"
++			}
++		})
++		return
++	end
++
++	if action ~= "on" and action ~= "restore" then
++		luci.http.write_json({ code = -1, message = "invalid action" })
++		return
++	end
++
++	local rc = sys.call("/usr/bin/oaf-offload " .. action .. " >/dev/null 2>&1")
++	luci.http.write_json({ code = rc == 0 and 0 or -1, message = rc == 0 and "ok" or "failed" })
++end
++
++function oaf_offload_auto()
++	luci.http.prepare_content("application/json")
++	local uci = require "luci.model.uci"
++	local u = uci.cursor()
++	local dis = luci.http.formvalue("auto_disable_offload") == "1" and "1" or "0"
++	local res = luci.http.formvalue("auto_restore_offload") == "1" and "1" or "0"
++	u:set("appfilter", "global", "auto_disable_offload", dis)
++	u:set("appfilter", "global", "auto_restore_offload", res)
++	u:commit("appfilter")
++	luci.http.write_json({ code = 0 })
++end
+ function handle_cmd()
+ 	local json = require "luci.jsonc"
+ 	luci.http.prepare_content("application/json")

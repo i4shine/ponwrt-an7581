@@ -128,6 +128,32 @@ if [ -d "./feeds/pon_userspace" ]; then
     ./scripts/feeds install -p pon_userspace -f || true
 fi
 
+# 8.1 标准 feed（packages / luci）上的本地补丁：OAF ↔ 硬件卸载互斥控制
+#     补丁目录与 feed 包目录一一对应。
+apply_feed_patch() {
+    local feed_dir="$1" patch_dir="$2"
+    if [ ! -d "$feed_dir" ]; then
+        echo "[WARN] feed 目录不存在，跳过补丁：$feed_dir"
+        return 0
+    fi
+    if [ ! -d "$patch_dir" ]; then
+        echo "[WARN] 补丁目录不存在：$patch_dir"
+        return 0
+    fi
+    for p in "$patch_dir"/*.patch; do
+        [ -f "$p" ] || continue
+        echo "--> Applying $(basename "$p") to ${feed_dir##*/}..."
+        ( cd "$feed_dir" && git apply --check "$p" 2>/dev/null && git apply "$p" ) \
+            || echo "[WARN] $(basename "$p") 未应用（可能已应用或上下文不匹配）"
+    done
+}
+
+# 标准 feed 源码树保留仓内分组子目录：packages 按 net/ 分组，luci 按 applications/ 分组。
+apply_feed_patch "./feeds/packages/net/open-app-filter" "$TOP_DIR/patches/feeds/packages/open-app-filter"
+apply_feed_patch "./feeds/luci/applications/luci-app-appfilter" "$TOP_DIR/patches/feeds/luci/luci-app-appfilter"
+./scripts/feeds install -p packages -f || true
+./scripts/feeds install -p luci -f || true
+
 if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/feeds/pon_drivers/rtl8723bu/Makefile" ]; then
     echo "--> Integrating rtl8723bu package into pon_drivers feed..."
     mkdir -p ./feeds/pon_drivers/rtl8723bu

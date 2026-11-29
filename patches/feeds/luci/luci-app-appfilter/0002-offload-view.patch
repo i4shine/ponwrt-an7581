@@ -1,0 +1,103 @@
+diff --git a/luasrc/view/admin_network/advance.htm b/luasrc/view/admin_network/advance.htm
+index 23de927..9f453c0 100644
+--- a/luasrc/view/admin_network/advance.htm
++++ b/luasrc/view/admin_network/advance.htm
+@@ -116,6 +116,7 @@
+ 
+ 		function init_data() {
+ 			getAppFilterAdvData();
++			getOffloadStatus();
+ 		}
+         function showSuccessMessage(message = '<%:Settings saved successfully%>') {
+ 			const modal = document.getElementById('modal');
+@@ -162,6 +163,42 @@
+                 showSuccessMessage('<%:关闭成功%>');
+             });
+         }
++        function getOffloadStatus() {
++            new XHR().get('<%=url('admin/network/oaf_offload')%>', { action: 'status' },
++            function (x, data) {
++                if (!data || data.code !== 0 || !data.data) return;
++                var d = data.data;
++                document.getElementById('autoDisableOffloadSwitch').checked = (d.auto_disable_offload == '1' || d.auto_disable_offload == 1);
++                document.getElementById('autoRestoreOffloadSwitch').checked = (d.auto_restore_offload == '1' || d.auto_restore_offload == 1);
++                var off = (d.flow_offloading == '1' || d.flow_offloading == 1) ? 'on' : 'off';
++                var hw = (d.flow_offloading_hw == '1' || d.flow_offloading_hw == 1) ? 'on' : 'off';
++                document.getElementById('offloadStatus').textContent =
++                    'flow_offloading=' + off + ', hw=' + hw + ', fullcone=' + d.fullcone + (d.saved ? ' (saved original)' : '');
++            });
++        }
++
++        function saveOffloadAuto() {
++            var dis = document.getElementById('autoDisableOffloadSwitch').checked ? 1 : 0;
++            var res = document.getElementById('autoRestoreOffloadSwitch').checked ? 1 : 0;
++            new XHR().post('<%=url('admin/network/oaf_offload_auto')%>', {
++                auto_disable_offload: dis,
++                auto_restore_offload: res
++            }, function (x, data) { showSuccessMessage(); });
++        }
++
++        function offloadApply(action) {
++            var msg = action == 'on' ? '<%:Disable hardware offloading so OAF can filter traffic?%>' : '<%:Restore the saved hardware offloading settings?%>';
++            if (!confirm(msg)) return;
++            new XHR().post('<%=url('admin/network/oaf_offload')%>', { action: action },
++            function (x, data) {
++                if (data && data.code === 0) {
++                    showSuccessMessage('<%:Done%>');
++                    getOffloadStatus();
++                } else {
++                    alert(data ? (data.message || '<%:Failed%>') : '<%:Failed%>');
++                }
++            });
++        }
+ 
+         function clearActiveTime() {
+             if (!confirm('<%:Are you sure you want to clear active time of all users?%>')) {
+@@ -197,6 +234,7 @@
+ 
+ 		function submitHandle() {
+ 			submitAppFilterAdv();
++			saveOffloadAuto();
+ 		}
+ 
+ 		function openModal() {
+@@ -285,6 +323,39 @@
+             <span><%:Disable hardware acceleration (HNAT/ECM) and flow offloading to ensure application filtering works correctly. When enabled, this will automatically disable hardware acceleration and flow offloading features.%></span>
+         </div>
+ 
++        <div class="config-row">
++            <label for="autoDisableOffloadSwitch" class="config-label" style="cursor: pointer;"><%:Auto-disable offload on OAF start%></label>
++            <label class="switch">
++                <input type="checkbox" id="autoDisableOffloadSwitch" name="autoDisableOffloadSwitch" />
++                <span class="slider"></span>
++            </label>
++        </div>
++        <div class="desc">
++            <span><%:When the OAF service starts, automatically disable hardware flow offloading so application filtering can see the traffic.%></span>
++        </div>
++
++        <div class="config-row">
++            <label for="autoRestoreOffloadSwitch" class="config-label" style="cursor: pointer;"><%:Auto-restore offload on OAF stop%></label>
++            <label class="switch">
++                <input type="checkbox" id="autoRestoreOffloadSwitch" name="autoRestoreOffloadSwitch" />
++                <span class="slider"></span>
++            </label>
++        </div>
++        <div class="desc">
++            <span><%:When the OAF service stops, automatically restore the saved hardware offloading settings. Leave off to restore manually.%></span>
++        </div>
++
++        <div class="config-row">
++            <label class="config-label"><%:Offload Status%></label>
++            <span id="offloadStatus" class="version-value">--</span>
++        </div>
++
++        <div class="config-row">
++            <label class="config-label"><%:Hardware Offloading%></label>
++            <button type="button" class="submit-button" onclick="offloadApply('on')"><%:Disable Offloading%></button>
++            <button type="button" class="submit-button" onclick="offloadApply('restore')" style="background-color: #1557b0;"><%:Restore Offloading%></button>
++        </div>
++
+         <div class="config-row">
+             <label for="lan_ifname" class="config-label"><%:LAN Interface%></label>
+             <input type="text" id="lan_ifname">
