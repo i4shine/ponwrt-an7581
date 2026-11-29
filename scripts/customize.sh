@@ -164,11 +164,17 @@ apply_feed_patch "./feeds/luci/applications/luci-app-appfilter" "$TOP_DIR/patche
 OAF_PKG="./feeds/packages/net/open-app-filter"
 [ -f "$OAF_PKG/files/oaf-offload" ] || { echo "::error::$OAF_PKG/files/oaf-offload 未随补丁落地"; exit 1; }
 [ -f "$OAF_PKG/files/appfilter.init" ] || { echo "::error::$OAF_PKG/files/appfilter.init 未随补丁落地"; exit 1; }
+[ -f "$OAF_PKG/files/appfilter.config" ] || { echo "::error::$OAF_PKG/files/appfilter.config 未随补丁落地"; exit 1; }
 grep -q './files/oaf-offload' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 ./files/oaf-offload"; exit 1; }
 grep -q './files/appfilter.init' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 ./files/appfilter.init"; exit 1; }
+grep -q './files/appfilter.config' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 ./files/appfilter.config"; exit 1; }
 
 OAF_LUCI="./feeds/luci/applications/luci-app-appfilter"
 grep -q 'oaf_offload' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 oaf_offload leaf"; exit 1; }
+grep -q 'visit_obj and visit_obj.dev_list' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 visit_list 空值兜底"; exit 1; }
+grep -q 'appfilter", "class_list"' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未改调本机 class_list 后端"; exit 1; }
+grep -q 'oaf-offload restore' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 enable=0 自动 restore 联动"; exit 1; }
+grep -q '"fwx"' "$OAF_LUCI/luasrc/controller/appfilter.lua" && { echo "::error::luci 控制器仍残留 fwx 私有旁路调用"; exit 1; }
 grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
 grep -q 'msgid "saved original"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含让路中文条目"; exit 1; }
 echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件 / 中文条目均已落地"

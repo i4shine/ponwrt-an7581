@@ -27,6 +27,10 @@ EOF
 if [ -f /etc/config/appfilter ]; then
     [ -z "$(uci -q get appfilter.global.auto_disable_offload)" ] && uci -q set appfilter.global.auto_disable_offload='1'
     [ -z "$(uci -q get appfilter.global.auto_restore_offload)" ] && uci -q set appfilter.global.auto_restore_offload='0'
+    # 上游模板 global 段未列 app_filter_mode / user_mode，oafd 读到空串会报
+    # "uci: Entry not found" 并向数值型 sysfs 节点写空串返回 EINVAL；补默认 0 兜底消除启动噪音
+    [ -z "$(uci -q get appfilter.global.app_filter_mode)" ] && uci -q set appfilter.global.app_filter_mode='0'
+    [ -z "$(uci -q get appfilter.global.user_mode)" ] && uci -q set appfilter.global.user_mode='0'
     uci -q commit appfilter
 fi
 
