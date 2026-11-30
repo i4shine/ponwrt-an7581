@@ -11,10 +11,12 @@ package/pon-userspace/go2rtc|go2rtc|required
 package/pon-userspace/gensio|gensio|required
 package/pon-userspace/ser2net|ser2net|required
 package/pon-userspace/luci-app-camlive|luci-app-camlive|required
+package/pon-userspace/luci-app-camlive|luci-i18n-camlive-zh-cn|required
 package/pon-userspace/camwatch|camwatch|required
 package/pon-userspace/luci-app-go2rtc|luci-app-go2rtc|required
 package/pon-userspace/luci-app-ser2net|luci-app-ser2net|required
 package/pon-userspace/luci-app-btsp|luci-app-btsp|required
+package/pon-userspace/luci-app-btsp|luci-i18n-btsp-zh-cn|required
 package/pon-userspace/triggerhappy|triggerhappy|required
 package/pon-userspace/luci-app-audiorec|luci-app-audiorec|required
 # LuCI 概览温度行取数脚本：不内置，随包流出独立 apk（装上去才会显示温度行）
@@ -23,10 +25,12 @@ package/pon-userspace/tempinfo|tempinfo|required
 # ---- 仓库根自带源码（lucky 为上游预编译二进制下载，无 kmod 依赖）----
 package/lucky|lucky|required
 package/luci-app-lucky|luci-app-lucky|required
+package/luci-app-lucky|luci-i18n-lucky-zh-cn|required
 
 # ---- 蓝牙音频（自建包，源码来自上游 arkq/bluez-alsa）----
 package/pon-userspace/bluez-alsa|bluez-alsa|required
 package/pon-userspace/luci-app-blueaudio|luci-app-blueaudio|required
+package/pon-userspace/luci-app-blueaudio|luci-i18n-blueaudio-zh-cn|required
 
 # ---- feed 内依赖（仅用于把同 ABI 的 apk 一并产出，便于单独升级）----
 package/feeds/packages/bluez|bluez-daemon|required
