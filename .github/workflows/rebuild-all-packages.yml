@@ -1,0 +1,171 @@
+# ==============================================================================
+# 全量重编软件包（编排器）
+#   - 只负责"按顺序触发 + 等结果"，真正的编译仍由三条既有包流完成：
+#       build-packages-incremental.yml（用户态增量 B 类，only=all）
+#       build-packages-extra.yml      （扩展 C 类，scope=extra）
+#       build-packages-legacy.yml     （旧仓遗留 L 类）
+#   - 主线与 WED 线都编：通过 --ref 把对面分支的工作流也派起来（工作流文件两分支一致）
+#   - 发布可选：重建完再派 pkg-publish.yml 写 repo / repo-wed（groups=all，prune 可配）
+# 说明：三条流各自只产出 apk 到 artifact，本编排器不做任何合并/发布逻辑。
+# ==============================================================================
+name: 全量重编软件包
+run-name: 全量重编 ${{ inputs.lines }} / ${{ inputs.device }}${{ inputs.publish && '（含发布）' || '（只编不发）' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      lines:
+        description: '编哪条线'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - 'both'
+          - 'master'
+          - 'wed'
+      device:
+        description: '目标机型'
+        required: true
+        default: 'hg5585f-ct'
+        type: choice
+        options:
+          - 'hg5585f-ct'
+          - 'hg5382a'
+      cache_mode:
+        description: '缓存模式（透传给三条流）'
+        required: true
+        default: '使用缓存'
+        type: choice
+        options:
+          - '使用缓存'
+          - '完全重建'
+      publish:
+        description: '编完是否自动发布到软仓（pkg-publish，groups=all）'
+        required: true
+        default: false
+        type: boolean
+      prune:
+        description: '发布时是否先清空目录（prune=true 才是"全量替换"，会删掉本次没编出来的包）'
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: rebuild-all-${{ github.ref }}-${{ inputs.lines }}-${{ inputs.device }}
+  cancel-in-progress: false
+
+env:
+  REPO: ${{ github.repository }}
+  WED_REF: 'feat/wed-npu-offload-6.18'
+
+jobs:
+  # ---------------------------------------------------------------- 主线
+  rebuild-master:
+    if: inputs.lines == 'master' || inputs.lines == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: 按顺序触发三条流并等待（master）
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN != '' && secrets.APK_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          DEV: ${{ inputs.device }}
+          CACHE_MODE: ${{ inputs.cache_mode }}
+          REF: master
+        run: |
+          set -euo pipefail
+          dispatch_wait() {
+            wf="$1"; shift
+            before=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
+                       --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+            echo ">>> 触发 $wf（ref=$REF $*）"
+            gh workflow run "$wf" -R "$REPO" --ref "$REF" "$@"
+            id=""
+            for i in $(seq 1 90); do
+              sleep 10
+              id=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
+                     --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+              if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
+              id=""
+            done
+            [ -n "$id" ] || { echo "::error::$wf 派发后 15 分钟内没等到新 run"; exit 1; }
+            echo ">>> 等待 $wf run=$id"
+            gh run watch "$id" -R "$REPO" --interval 60 --exit-status
+            echo ">>> $wf run=$id 成功"
+          }
+          dispatch_wait build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+          dispatch_wait build-packages-extra.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all
+          dispatch_wait build-packages-legacy.yml     -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+
+  # ---------------------------------------------------------------- WED 线
+  rebuild-wed:
+    if: inputs.lines == 'wed' || inputs.lines == 'both'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: 按顺序触发三条流并等待（WED）
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN != '' && secrets.APK_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          DEV: ${{ inputs.device }}
+          CACHE_MODE: ${{ inputs.cache_mode }}
+          REF: ${{ env.WED_REF }}
+        run: |
+          set -euo pipefail
+          dispatch_wait() {
+            wf="$1"; shift
+            before=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
+                       --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+            echo ">>> 触发 $wf（ref=$REF $*）"
+            gh workflow run "$wf" -R "$REPO" --ref "$REF" "$@"
+            id=""
+            for i in $(seq 1 90); do
+              sleep 10
+              id=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
+                     --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+              if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
+              id=""
+            done
+            [ -n "$id" ] || { echo "::error::$wf 派发后 15 分钟内没等到新 run"; exit 1; }
+            echo ">>> 等待 $wf run=$id"
+            gh run watch "$id" -R "$REPO" --interval 60 --exit-status
+            echo ">>> $wf run=$id 成功"
+          }
+          dispatch_wait build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+          dispatch_wait build-packages-extra.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all
+          dispatch_wait build-packages-legacy.yml     -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+
+  # ---------------------------------------------------------------- 发布
+  publish-master:
+    needs: [rebuild-master]
+    if: always() && inputs.publish && (inputs.lines == 'master' || inputs.lines == 'both') && needs.rebuild-master.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 发布到 repo 分支
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run pkg-publish.yml -R "$REPO" --ref master \
+            -f device="${{ inputs.device }}" -f groups=all \
+            -f idx_branch=repo -f prune=${{ inputs.prune }}
+          sleep 15
+          id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch master --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run watch "$id" -R "$REPO" --interval 30 --exit-status
+
+  publish-wed:
+    needs: [rebuild-wed]
+    if: always() && inputs.publish && (inputs.lines == 'wed' || inputs.lines == 'both') && needs.rebuild-wed.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 发布到 repo-wed 分支
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh workflow run pkg-publish.yml -R "$REPO" --ref "${{ env.WED_REF }}" \
+            -f device="${{ inputs.device }}" -f groups=all \
+            -f idx_branch=repo-wed -f prune=${{ inputs.prune }}
+          sleep 15
+          id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch "${{ env.WED_REF }}" --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run watch "$id" -R "$REPO" --interval 30 --exit-status
