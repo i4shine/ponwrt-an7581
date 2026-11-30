@@ -348,10 +348,36 @@ jobs:
           fi
           rm -rf stage && mkdir -p stage
           : > /tmp/dup-same-name.txt
+          # 固件流已产出的包由固件流负责，包流不重复发布：
+          # libopenssl3 / base-files / ttyd 这类包固件流本身就编（固件里内置），包流又会把它们作为
+          # 依赖闭包带出来重编一份；版本号相同、字节不同（libopenssl3 两分支就差 4 字节），同时发出去
+          # 只会让设备对同版本不同校验的文件做无意义重装，甚至报 checksum 不一致。
+          # 口径：以固件 artifact（in/kmods-*/kmods/）里的包为准，包流产物里的同名包一律丢弃。
+          : > /tmp/fw-provided.txt
+          for f in in/kmods-*/kmods/*.apk; do
+            [ -f "$f" ] || continue
+            basename "$f"
+          done | sort -u > /tmp/fw-provided.txt
+          : > /tmp/skip-fw-provided.txt
+          if [ -s /tmp/fw-provided.txt ]; then
+            echo ">>> 固件流已提供 $(wc -l < /tmp/fw-provided.txt) 个包，包流同名包不重复发布"
+          else
+            echo ">>> 本次没有固件 artifact（只发包流分组），不做固件优先过滤"
+          fi
           declare -A sha_of src_of dir_of
           for f in in/*/output/*.apk in/*/kmods/*.apk; do
             [ -f "$f" ] || continue
             b=$(basename "$f"); src=$(echo "$f" | cut -d/ -f2)
+            # 固件 artifact 以外的来源：固件流已提供的同名包直接跳过（固件那份才是准的）
+            case "$src" in
+              kmods-*) : ;;
+              *)
+                if [ -s /tmp/fw-provided.txt ] && grep -qxF "$b" /tmp/fw-provided.txt; then
+                  printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-fw-provided.txt
+                  continue
+                fi
+                ;;
+            esac
             sha=$(sha256sum "$f" | cut -d' ' -f1)
             if [ -n "${sha_of[$b]:-}" ] && [ "${sha_of[$b]}" != "$sha" ]; then
               echo "::warning::同名不同内容 $b：${src_of[$b]} -> $src（按 plan 顺序后到覆盖）"
@@ -384,6 +410,10 @@ jobs:
             n=$(ls -d stage/*/"$b" 2>/dev/null | wc -l)
             if [ "$n" -gt 1 ]; then echo "::error::$b 同时出现在多个能力目录"; fail=1; fi
           done
+          if [ -s /tmp/skip-fw-provided.txt ]; then
+            echo ">>> 固件流已提供、包流跳过 $(wc -l < /tmp/skip-fw-provided.txt) 个："
+            sed 's/^/    /' /tmp/skip-fw-provided.txt
+          fi
           echo ">>> 分组结果：$(for d in stage/*/; do echo -n "$(basename "$d")=$(ls -1 "$d"*.apk | wc -l) "; done)"
           if [ -s /tmp/dup-same-name.txt ]; then
             echo ">>> 同名不同内容（按 plan 顺序后者覆盖，已记录）："
