@@ -1,9 +1,12 @@
 # ==============================================================================
 # 全量重编软件包（编排器）
-#   - 只负责"按顺序触发 + 等结果"，真正的编译仍由三条既有包流完成：
+#   - 只负责"并行触发 + 等结果"，真正的编译仍由三条既有包流完成：
 #       build-packages-incremental.yml（用户态增量 B 类，only=all）
 #       build-packages-extra.yml      （扩展 C 类，scope=extra）
 #       build-packages-legacy.yml     （旧仓遗留 L 类）
+#   - 三条流互不依赖、产物 tag 各自独立（pkgs-* / pkgs-extra-* / pkgs-legacy-*），
+#     因此同时派发：总耗时 ≈ 最长的那一条，避免串行累加撞 GitHub 单 job 6 小时上限
+#     （串行实测 incremental 2h06m + extra 1h52m + legacy 2h+ ≈ 6h+，350 分钟必超时）。
 #   - 主线与 WED 线都编：通过 --ref 把对面分支的工作流也派起来（工作流文件两分支一致）
 #   - 发布可选：重建完再派 pkg-publish.yml 写 repo / repo-wed（groups=all，prune 可配）
 # 说明：三条流各自只产出 apk 到 artifact，本编排器不做任何合并/发布逻辑。
@@ -63,17 +66,18 @@ jobs:
   rebuild-master:
     if: inputs.lines == 'master' || inputs.lines == 'both'
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 240
     steps:
-      - name: 按顺序触发三条流并等待（master）
+      - name: 并行触发三条流并等待（master）
         env:
           GH_TOKEN: ${{ secrets.APK_REPO_TOKEN != '' && secrets.APK_REPO_TOKEN || secrets.GITHUB_TOKEN }}
           DEV: ${{ inputs.device }}
           CACHE_MODE: ${{ inputs.cache_mode }}
           REF: master
         run: |
-          set -euo pipefail
-          dispatch_wait() {
+          set -uo pipefail
+
+          dispatch() {
             wf="$1"; shift
             before=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
                        --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
@@ -81,36 +85,52 @@ jobs:
             gh workflow run "$wf" -R "$REPO" --ref "$REF" "$@"
             id=""
             for i in $(seq 1 90); do
-              sleep 10
+              sleep 5
               id=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
                      --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
               if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
               id=""
             done
-            [ -n "$id" ] || { echo "::error::$wf 派发后 15 分钟内没等到新 run"; exit 1; }
-            echo ">>> 等待 $wf run=$id"
-            gh run watch "$id" -R "$REPO" --interval 60 --exit-status
-            echo ">>> $wf run=$id 成功"
+            [ -n "$id" ] || { echo "::error::$wf 派发后 7 分钟内没等到新 run"; return 1; }
+            echo "$wf $id" >> /tmp/dispatched.txt
+            echo ">>> $wf run=$id 已派发"
           }
-          dispatch_wait build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
-          dispatch_wait build-packages-extra.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all
-          dispatch_wait build-packages-legacy.yml     -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+
+          rm -f /tmp/dispatched.txt
+          dispatch build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all || exit 1
+          dispatch build-packages-extra.yml       -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all || exit 1
+          dispatch build-packages-legacy.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all || exit 1
+
+          fail=0
+          while read -r wf id; do
+            [ -n "${wf:-}" ] || continue
+            echo ">>> 等待 $wf run=$id"
+            if gh run watch "$id" -R "$REPO" --interval 60 --exit-status; then
+              echo ">>> $wf run=$id 成功"
+            else
+              echo "::error::$wf run=$id 失败"
+              fail=1
+            fi
+          done < /tmp/dispatched.txt
+
+          [ "$fail" = 0 ] || { echo "::error::有包流失败，跳过发布"; exit 1; }
 
   # ---------------------------------------------------------------- WED 线
   rebuild-wed:
     if: inputs.lines == 'wed' || inputs.lines == 'both'
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 240
     steps:
-      - name: 按顺序触发三条流并等待（WED）
+      - name: 并行触发三条流并等待（WED）
         env:
           GH_TOKEN: ${{ secrets.APK_REPO_TOKEN != '' && secrets.APK_REPO_TOKEN || secrets.GITHUB_TOKEN }}
           DEV: ${{ inputs.device }}
           CACHE_MODE: ${{ inputs.cache_mode }}
           REF: ${{ env.WED_REF }}
         run: |
-          set -euo pipefail
-          dispatch_wait() {
+          set -uo pipefail
+
+          dispatch() {
             wf="$1"; shift
             before=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
                        --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
@@ -118,20 +138,35 @@ jobs:
             gh workflow run "$wf" -R "$REPO" --ref "$REF" "$@"
             id=""
             for i in $(seq 1 90); do
-              sleep 10
+              sleep 5
               id=$(gh run list -R "$REPO" --workflow "$wf" --branch "$REF" --limit 1 \
                      --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
               if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
               id=""
             done
-            [ -n "$id" ] || { echo "::error::$wf 派发后 15 分钟内没等到新 run"; exit 1; }
-            echo ">>> 等待 $wf run=$id"
-            gh run watch "$id" -R "$REPO" --interval 60 --exit-status
-            echo ">>> $wf run=$id 成功"
+            [ -n "$id" ] || { echo "::error::$wf 派发后 7 分钟内没等到新 run"; return 1; }
+            echo "$wf $id" >> /tmp/dispatched.txt
+            echo ">>> $wf run=$id 已派发"
           }
-          dispatch_wait build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
-          dispatch_wait build-packages-extra.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all
-          dispatch_wait build-packages-legacy.yml     -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all
+
+          rm -f /tmp/dispatched.txt
+          dispatch build-packages-incremental.yml -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all || exit 1
+          dispatch build-packages-extra.yml       -f device="$DEV" -f cache_mode="$CACHE_MODE" -f scope=extra -f only=all || exit 1
+          dispatch build-packages-legacy.yml      -f device="$DEV" -f cache_mode="$CACHE_MODE" -f only=all || exit 1
+
+          fail=0
+          while read -r wf id; do
+            [ -n "${wf:-}" ] || continue
+            echo ">>> 等待 $wf run=$id"
+            if gh run watch "$id" -R "$REPO" --interval 60 --exit-status; then
+              echo ">>> $wf run=$id 成功"
+            else
+              echo "::error::$wf run=$id 失败"
+              fail=1
+            fi
+          done < /tmp/dispatched.txt
+
+          [ "$fail" = 0 ] || { echo "::error::有包流失败，跳过发布"; exit 1; }
 
   # ---------------------------------------------------------------- 发布
   publish-master:
