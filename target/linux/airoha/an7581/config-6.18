@@ -415,3 +415,34 @@ CONFIG_DEBUG_FS=y
 CONFIG_DEVMEM=y
 # cfg80211 在 CI 无 TTY 下 syncconfig 的已知死锁符号，显式定值
 CONFIG_NL80211_TESTMODE=y
+
+# ------------------------------------------------------------------------------
+# 容器运行时（docker / containerd / runc）必需的内核特性
+# 这几项 OpenWrt 默认是关的（target/linux/generic/config-6.18 明确
+# "# CONFIG_CGROUPS is not set" / "# CONFIG_NAMESPACES is not set"），
+# 而且没有任何 kmod 包可以补，只能在这里打开：
+#   没有 NAMESPACES，runc 连 clone(NEWNS/NEWPID) 都做不了，容器起不来；
+#   没有 CGROUPS，dockerd 启动即报 "Devices cgroup isn't mounted"。
+# 已具备、无需重复的：CONFIG_OVERLAY_FS=y、CONFIG_SECCOMP(_FILTER)=y、
+#   CONFIG_VETH=y、CONFIG_BRIDGE=y、CONFIG_BPF_SYSCALL=y。
+# 说明：MEMCG 供 docker 的内存限制/统计用；CGROUP_BPF 依赖内核 BPF 配置，
+#   本树未开，docker 只是少 bpf-cgroup 挂载钩子，不影响主机模式。
+# ------------------------------------------------------------------------------
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_FAIR_GROUP_SCHED=y
+CONFIG_CFS_BANDWIDTH=y
+CONFIG_CGROUP_CPUACCT=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CGROUP_FREEZER=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CPUSETS=y
+CONFIG_MEMCG=y
+CONFIG_NAMESPACES=y
+CONFIG_UTS_NS=y
+CONFIG_IPC_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+CONFIG_USER_NS=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_KEYS=y
