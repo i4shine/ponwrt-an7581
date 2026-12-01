@@ -84,3 +84,23 @@ package/feeds/packages/alsa-utils|alsa-utils|required
 package/feeds/packages/open-app-filter|appfilter|required
 # LuCI 界面（DEPENDS +appfilter +luci-compat）：只作为独立包发布，不进固件镜像。
 package/feeds/luci/luci-app-appfilter|luci-app-appfilter|required
+
+# ---- Docker 运行时（纯应用层，不进固件：dockerd+containerd 解包后过百 MB）----
+# 内核侧前置：kmod-ipt-physdev / kmod-nf-ipvs / kmod-ipt-extra / kmod-dm
+# 由固件流编出（configs/features/kmod-repo.config），CGROUPS/NAMESPACES 由
+# target/linux/airoha/an7581/config-6.18 打开。
+package/feeds/packages/dockerd|dockerd|required
+package/feeds/packages/docker|docker|required
+package/feeds/packages/containerd|containerd|required
+package/feeds/packages/runc|runc|required
+package/feeds/packages/tini|tini|required
+package/feeds/packages/libseccomp|libseccomp|required
+package/feeds/packages/docker-compose|docker-compose|optional
+# iptables 用 nft 变体：与本固件 firewall4（nftables）同一条路线，
+# apk 名分别是 iptables-nft / ip6tables-nft，但 PROVIDES iptables / ip6tables。
+package/network/utils/iptables|iptables-nft|required
+package/network/utils/iptables|iptables-mod-extra|required
+package/network/utils/iptables|ip6tables-nft|required
+# dockerd 硬依赖 ca-certificates（不是 ca-bundle），单独编一份放仓库，
+# 与镜像内置的 ca-bundle 文件名不冲突（后者只是合并的 ca-certificates.crt）。
+package/system/ca-certificates|ca-certificates|required
