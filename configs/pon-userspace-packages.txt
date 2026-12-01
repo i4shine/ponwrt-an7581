@@ -85,15 +85,12 @@ package/feeds/packages/open-app-filter|appfilter|required
 # LuCI 界面（DEPENDS +appfilter +luci-compat）：只作为独立包发布，不进固件镜像。
 package/feeds/luci/luci-app-appfilter|luci-app-appfilter|required
 
-# ---- Docker 运行时（纯应用层，不进固件：dockerd+containerd 解包后过百 MB）----
+# ---- Docker 运行时（dockerd/docker/containerd/runc/tini）----
+# 【不在包流】dockerd 依赖 iptables（虚拟名），包流里会解析成 iptables-zz-legacy 并连带
+# firewall/fullconenat 这些要内核树的包，编不过；整链改由固件流编（configs/features/kmod-repo.config）
 # 内核侧前置：kmod-ipt-physdev / kmod-nf-ipvs / kmod-ipt-extra / kmod-dm
 # 由固件流编出（configs/features/kmod-repo.config），CGROUPS/NAMESPACES 由
 # target/linux/airoha/an7581/config-6.18 打开。
-package/feeds/packages/dockerd|dockerd|required
-package/feeds/packages/docker|docker|required
-package/feeds/packages/containerd|containerd|required
-package/feeds/packages/runc|runc|required
-package/feeds/packages/tini|tini|required
 package/feeds/packages/libseccomp|libseccomp|required
 package/feeds/packages/docker-compose|docker-compose|optional
 # iptables 用 nft 变体：与本固件 firewall4（nftables）同一条路线，
