@@ -220,7 +220,9 @@ define KernelPackage/dm
   # to stop the config from asking the question.
   # MIRROR is M because I've needed it for pvmove.
   KCONFIG:= \
-	CONFIG_BLK_DEV_MD=n \
+	# CONFIG_BLK_DEV_MD=n 这行被本仓库删除：它会把 kmod-md-mod 的
+	# CONFIG_BLK_DEV_MD=m 顶成 n，导致软 RAID 模块消失。内核里 DM 与 MD
+	# 并不互斥，两者同时 =m 没有问题（docker/LVM 与 NAS 多盘并存）。
 	CONFIG_DM_DEBUG=n \
 	CONFIG_DM_UEVENT=n \
 	CONFIG_DM_DELAY=n \
