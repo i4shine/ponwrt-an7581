@@ -98,9 +98,10 @@ package/feeds/packages/libseccomp|libseccomp|required
 package/feeds/packages/docker-compose|docker-compose|optional
 # iptables 用 nft 变体：与本固件 firewall4（nftables）同一条路线，
 # apk 名分别是 iptables-nft / ip6tables-nft，但 PROVIDES iptables / ip6tables。
-package/network/utils/iptables|iptables-nft|required
-package/network/utils/iptables|iptables-mod-extra|required
-package/network/utils/iptables|ip6tables-nft|required
+# 【不进包流】该 Makefile 编译期要 -I$(LINUX_DIR)/user_headers/include、
+# KERNEL_DIR=$(LINUX_DIR)/user_headers，是真正依赖内核源码树派生物的包，
+# 只能随固件流编（R63 起由 configs/features/kmod-repo.config 选中），
+# apk 出自固件产物，再由发布流收进软仓。此处保留说明，不再列清单。
 # dockerd 硬依赖 ca-certificates（不是 ca-bundle），单独编一份放仓库，
 # 与镜像内置的 ca-bundle 文件名不冲突（后者只是合并的 ca-certificates.crt）。
 package/system/ca-certificates|ca-certificates|required
