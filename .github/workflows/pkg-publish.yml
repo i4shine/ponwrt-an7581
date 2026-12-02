@@ -346,13 +346,30 @@ jobs:
             echo "::error::归类函数自检失败（kmod-rtw88 判为 $probe）"
             exit 1
           fi
-          rm -rf stage && mkdir -p stage
+          # 内核层判定：包名前缀 + 显式清单（读内核 .config / 取内核树的那些用户态包）
+          KLIST="configs/kernel-bound-packages.txt"
+          is_kernel_layer() {
+            local b="$1" p
+            case "$b" in kmod-*|kernel-*|kernel.*) return 0 ;; esac
+            p=$(pkg_of "$b")
+            if [ -f "$KLIST" ] && grep -qxF "$p" "$KLIST"; then return 0; fi
+            return 1
+          }
+          if [ -f "$KLIST" ]; then
+            echo ">>> 内核层附加清单：$(grep -cv '^#\|^$' "$KLIST" || true) 条"
+          else
+            echo ">>> 没有 $KLIST，内核层只按包名前缀判"
+          fi
+          rm -rf stage stage-k && mkdir -p stage stage-k
           : > /tmp/dup-same-name.txt
           # 固件流已产出的包由固件流负责，包流不重复发布：
           # libopenssl3 / base-files / ttyd 这类包固件流本身就编（固件里内置），包流又会把它们作为
           # 依赖闭包带出来重编一份；版本号相同、字节不同（libopenssl3 两分支就差 4 字节），同时发出去
           # 只会让设备对同版本不同校验的文件做无意义重装，甚至报 checksum 不一致。
           # 口径：以固件 artifact（in/kmods-*/kmods/）里的包为准，包流产物里的同名包一律丢弃。
+          : > /tmp/skip-fw-userland.txt
+          : > /tmp/skip-kbound.txt
+          layer_bad=0
           : > /tmp/fw-provided.txt
           for f in in/kmods-*/kmods/*.apk; do
             [ -f "$f" ] || continue
@@ -365,7 +382,14 @@ jobs:
             echo ">>> 本次没有固件 artifact（只发包流分组），不做固件优先过滤"
           fi
           declare -A sha_of src_of dir_of
-          for f in in/*/output/*.apk in/*/kmods/*.apk; do
+          # 只发 kmods 时，固件 artifact 的 output/ 不进暂存：那里可能混着固件自己编的用户态包，
+          # 顺手推上去会在固件发布之外制造一批"野包"。
+          if [ "${{ inputs.groups }}" = "kmods" ]; then
+            SRC_GLOB="in/*/kmods/*.apk"
+          else
+            SRC_GLOB="in/*/output/*.apk in/*/kmods/*.apk"
+          fi
+          for f in $SRC_GLOB; do
             [ -f "$f" ] || continue
             b=$(basename "$f"); src=$(echo "$f" | cut -d/ -f2)
             # 固件 artifact 以外的来源：固件流已提供的同名包直接跳过（固件那份才是准的）
@@ -386,35 +410,83 @@ jobs:
             sha_of[$b]="$sha"; src_of[$b]="$src"
             feat=$(feature_of "$f")
             [ "$feat" = "common" ] || dir_of[$b]="$feat"
-            mkdir -p "stage/$feat"
-            cp -f "$f" "stage/$feat/"
+            # 归属硬规则（固件流与包流的分工，写死不靠自觉）：
+            #   内核侧包（kmod/kernel/吃内核配置的包）只允许来自固件流产物 —— 只有同一次构建
+            #   才保证同一棵树、同一个 vermagic；来自包流直接判失败。
+            #   固件流产物里的用户态包不进共享层 —— 用户态包归包流，固件流只编它内置所需。
+            layer=stage
+            if is_kernel_layer "$b"; then layer=stage-k; fi
+            case "$src" in
+              kmods-*)
+                if [ "$layer" = "stage" ]; then
+                  printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-fw-userland.txt
+                  continue
+                fi
+                ;;
+              *)
+                if [ "$layer" = "stage-k" ]; then
+                  case "$b" in
+                    kmod-*|kernel-*)
+                      echo "::error::$b 是内核模块，却来自包流 $src；kmod 只能由固件流编"
+                      layer_bad=1 ;;
+                    *)
+                      # 吃内核配置的用户态包（iptables 家族、usbip）：固件流已产出并落在内核层，
+                      # 包流这份版本签不进内核层，直接跳过，不并发布、也不判失败
+                      printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-kbound.txt ;;
+                  esac
+                  continue
+                fi
+                ;;
+            esac
+            mkdir -p "$layer/$feat"
+            cp -f "$f" "$layer/$feat/"
           done
 
           # 反查校验（防止归类表读不到/规则写错导致"全都进 common"）：
           #   ① 命中能力规则的包不允许落在 common；② 未命中规则的包不允许落进能力目录；
           #   ③ 同一个包名不允许同时出现在两个能力目录（设备会从两个源拿到同名两份）。
           fail=0
-          for d in stage/*/; do
-            feat=$(basename "$d")
-            for f in "$d"*.apk; do
-              b=$(basename "$f"); expect=$(feature_of "$f")
-              if [ "$expect" != "common" ] && [ "$feat" = "common" ]; then
-                echo "::error::$b 命中能力 $expect 却落在 common"; fail=1
-              fi
-              if [ "$expect" = "common" ] && [ "$feat" != "common" ]; then
-                echo "::error::$b 未命中任何能力规则却落在 $feat"; fail=1
-              fi
+          for root in stage stage-k; do
+            for d in "$root"/*/; do
+              [ -d "$d" ] || continue
+              feat=$(basename "$d")
+              for f in "$d"*.apk; do
+                [ -f "$f" ] || continue
+                b=$(basename "$f"); expect=$(feature_of "$f")
+                if [ "$expect" != "common" ] && [ "$feat" = "common" ]; then
+                  echo "::error::$b 命中能力 $expect 却落在 common"; fail=1
+                fi
+                if [ "$expect" = "common" ] && [ "$feat" != "common" ]; then
+                  echo "::error::$b 未命中任何能力规则却落在 $feat"; fail=1
+                fi
+              done
             done
           done
           for b in "${!dir_of[@]}"; do
-            n=$(ls -d stage/*/"$b" 2>/dev/null | wc -l)
+            n=$(ls -d stage/*/"$b" stage-k/*/"$b" 2>/dev/null | wc -l)
             if [ "$n" -gt 1 ]; then echo "::error::$b 同时出现在多个能力目录"; fail=1; fi
           done
+          # 分层自检：kmod 一个都不能落进共享层
+          if ls stage/*/kmod-*.apk >/dev/null 2>&1; then
+            echo "::error::共享层里出现了 kmod 包：$(ls stage/*/kmod-*.apk | head -n5 | tr '\n' ' ')"
+            fail=1
+          fi
+          if [ "$layer_bad" = "1" ]; then fail=1; fi
+          if [ -s /tmp/skip-fw-userland.txt ]; then
+            echo ">>> 固件产物里的用户态包（归包流，本次跳过）$(wc -l < /tmp/skip-fw-userland.txt) 个："
+            sed 's/^/    /' /tmp/skip-fw-userland.txt
+          fi
+          if [ -s /tmp/skip-kbound.txt ]; then
+            echo ">>> 依赖内核配置的用户态包（固件流产出版为准，包流这份丢弃）$(wc -l < /tmp/skip-kbound.txt) 个："
+            sed 's/^/    /' /tmp/skip-kbound.txt
+          fi
           if [ -s /tmp/skip-fw-provided.txt ]; then
             echo ">>> 固件流已提供、包流跳过 $(wc -l < /tmp/skip-fw-provided.txt) 个："
             sed 's/^/    /' /tmp/skip-fw-provided.txt
           fi
-          echo ">>> 分组结果：$(for d in stage/*/; do echo -n "$(basename "$d")=$(ls -1 "$d"*.apk | wc -l) "; done)"
+          for root in stage stage-k; do
+            echo ">>> 分组结果（$root）：$(for d in "$root"/*/; do [ -d "$d" ] && echo -n "$(basename "$d")=$(ls -1 "$d"*.apk 2>/dev/null | wc -l) "; done)"
+          done
           if [ -s /tmp/dup-same-name.txt ]; then
             echo ">>> 同名不同内容（按 plan 顺序后者覆盖，已记录）："
             sed 's/^/    /' /tmp/dup-same-name.txt
@@ -425,6 +497,7 @@ jobs:
         if: inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
+          RUN_NO: ${{ github.run_number }}
         run: |
           set -uo pipefail
           shopt -s nullglob
@@ -442,6 +515,120 @@ jobs:
           GROUPS_IN="${{ inputs.groups }}"
           PRUNE="${{ inputs.prune }}"
           REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${DST_REPO}.git"
+          cat > /tmp/prune_same_name.py <<'PYEOF'
+          import os
+          import re
+          import sys
+          import zlib
+
+
+          def first_segment(path):
+              """apk v3：文件头 4 字节魔数，紧跟第一段（控制段）的原始 deflate 流。"""
+              with open(path, 'rb') as f:
+                  if f.read(4) != b'ADBM':
+                      return b''
+                  d = zlib.decompressobj(-15)
+                  return d.decompress(f.read())
+
+
+          def parse_name(path):
+              """优先读包内控制段的 name 字段：控制段开头就是 len(name)+name+len(ver)+ver 连续两串。"""
+              b = os.path.basename(path)[:-4]
+              blob = b''
+              try:
+                  blob = first_segment(path)
+              except Exception:
+                  blob = b''
+              best = None
+              if blob:
+                  for i, ch in enumerate(b):
+                      if ch != '-':
+                          continue
+                      name, ver = b[:i], b[i + 1:]
+                      if not (1 < len(name) < 64 and 0 < len(ver) < 64):
+                          continue
+                      pat = bytes([len(name)]) + name.encode() + bytes([len(ver)]) + ver.encode()
+                      pos = blob.find(pat)
+                      if pos >= 0 and (best is None or (pos, -len(name)) < (best[0], -len(best[1]))):
+                          best = (pos, name)
+              if best:
+                  return best[1], 'meta'
+              m = re.match(r'^(.*?)-\d[0-9A-Za-z.+_~]*(?:-r\d+)?$', b)
+              if m and len(m.group(1)) > 1:
+                  return m.group(1), 'name'
+              return b, 'guess'
+
+
+          def main():
+              d = sys.argv[1]
+              keep = set(sys.argv[2:])
+              files = sorted(f for f in os.listdir(d) if f.endswith('.apk'))
+              byname, unknown = {}, []
+              for f in files:
+                  name, how = parse_name(os.path.join(d, f))
+                  if how == 'guess':
+                      unknown.append(f)
+                      continue
+                  byname.setdefault(name, []).append(f)
+              for name, fs in byname.items():
+                  if len(fs) < 2:
+                      continue
+                  new = [f for f in fs if f in keep]
+                  if not new:
+                      # 本次没有这个包的新版本，不动它（可能是别的分组发的）
+                      continue
+                  for f in fs:
+                      if f in keep:
+                          continue
+                      os.remove(os.path.join(d, f))
+                      print('    删同名旧版 %s（包名 %s，本次 %s）' % (f, name, new[0]))
+              # 同内容不同名：改过包名/版本串两套都在的情况，只留本次这一份（内容逐字节相同才是同一份）
+              import hashlib
+              remain = sorted(f for f in os.listdir(d) if f.endswith('.apk'))
+              h = {}
+              for f in remain:
+                  with open(os.path.join(d, f), 'rb') as fh:
+                      h.setdefault(hashlib.sha256(fh.read()).hexdigest(), []).append(f)
+              for digest, fs in h.items():
+                  if len(fs) < 2:
+                      continue
+                  new = [f for f in fs if f in keep]
+                  if len(new) != 1:
+                      continue
+                  for f in fs:
+                      if f != new[0]:
+                          os.remove(os.path.join(d, f))
+                          print('    删同内容异名 %s（内容与 %s 完全相同）' % (f, new[0]))
+              for f in unknown:
+                  print('    ::warning:: 认不出包名，保留 %s' % f)
+
+
+          if __name__ == '__main__':
+              main()
+          PYEOF
+
+          # 内核层目录名要带内核配置指纹：从 kernel apk 文件名取前 8 位
+          # （kernel apk 名形如 kernel-6.18.60~<32位md5>-r1.apk；兜底读 build-info.txt）
+          pkg_of() { echo "$1" | sed -E 's/-[0-9][0-9A-Za-z.+_~]*(-r[0-9]+)?\.apk$//'; }
+          H8=""
+          for f in stage-k/*/kernel-*.apk; do
+            H8=$(basename "$f" | sed -n 's/^kernel-[^~]*~\([0-9a-f]\{8\}\)[0-9a-f]*-r[0-9]*\.apk$/\1/p')
+            [ -n "$H8" ] && break
+          done
+          if [ -z "$H8" ]; then
+            H8=$(grep -h '^kernel_config_hash=' in/*/build-info.txt 2>/dev/null | head -n1 | cut -d= -f2 | cut -c1-8)
+          fi
+          HAS_K=0
+          ls stage-k/*/*.apk >/dev/null 2>&1 && HAS_K=1
+          if [ "$HAS_K" = "1" ] && [ -z "$H8" ]; then
+            echo "::error::内核层有包，但既没有 kernel apk 也没有 build-info.txt，算不出内核指纹"
+            exit 1
+          fi
+          DEST_ROOT_S="aarch64_cortex-a53/ponwrt-k${KVER}"
+          DEST_ROOT_K="aarch64_cortex-a53/ponwrt-k${KVER}-${H8}"
+          echo ">>> 共享层 $DEST_ROOT_S"
+          if [ "$HAS_K" = "1" ]; then echo ">>> 内核层 $DEST_ROOT_K"; fi
+
           rm -rf repo
           if ! git clone --depth=1 --branch "$IDX_BRANCH" "$REPO_URL" repo 2>/tmp/clone.err; then
             git clone --depth=1 "$REPO_URL" repo
@@ -461,71 +648,103 @@ jobs:
             cp -f public-key.pem repo/public-key.pem
           fi
 
-          # 内核魔数清理：固件流产出的 kmod 与内核 vermagic 强绑定（每个 kmod 的 depends 里
-          # 都带 kernel=<内核版本>~<魔数>-r1），内核版本或内核配置一变，旧 kmod 全部装不上。
-          # 所以发布 kmods（或 groups=all 一并发）时，先把目标内核目录下所有 kmod-*.apk 清掉，
-          # 再由本次构建的 kmod 覆盖回来：本次没编出来的 kmod 就此消失，仓库里只留匹配当前内核的。
-          # 非内核包（应用/lib/固件）不动，历史固件的 kmod 仍在对应 Release 的 kmods-all-rNN 里。
-          if [ "$GROUPS_IN" = "kmods" ] || [ "$GROUPS_IN" = "all" ]; then
-            for d in repo/aarch64_cortex-a53/ponwrt-k${KVER}/*/; do
+          # 落包：同名包（同 name、不同版本）在同一个目录里只保留本次这一份。
+          # 目录本身按内核代分开（共享层 ponwrt-k<ver>、内核层 ponwrt-k<ver>-<指纹8位>），
+          # 所以这里不需要也不允许整目录清空——prune=true 也只是"删同名旧版"。
+          # 落包：先拷新文件，再按【apk 控制段里的包名】删同名旧版。
+          # 不按文件名切：版本串可能是 git-<hash>、v4-xxx 这类，切错就删不掉旧版。
+          put_layer() {
+            local srcroot="$1" destroot="$2" d feat f b cur
+            local -a newfiles
+            for d in "$srcroot"/*/; do
               [ -d "$d" ] || continue
               feat=$(basename "$d")
-              n=$(ls -1 "$d"kmod-*.apk 2>/dev/null | wc -l)
-              if [ "$n" -gt 0 ]; then
-                rm -f "$d"kmod-*.apk
-                echo ">>> 内核魔数清理：ponwrt-k${KVER}/$feat 删除 $n 个旧 kmod（本次构建重新写入）"
+              [ "$feat" = "*" ] && continue
+              cur="repo/$destroot/$feat"
+              mkdir -p "$cur"
+              newfiles=()
+              for f in "$d"*.apk; do
+                [ -f "$f" ] || continue
+                b=$(basename "$f")
+                if [ -f "$cur/$b" ] && [ "$(sha256sum "$cur/$b" | cut -d' ' -f1)" = "$(sha256sum "$f" | cut -d' ' -f1)" ]; then
+                  echo "    相同，跳过 $b"
+                  newfiles+=("$b")
+                  continue
+                fi
+                cp -f "$f" "$cur/"
+                newfiles+=("$b")
+              done
+              if [ ${#newfiles[@]} -gt 0 ]; then
+                python3 /tmp/prune_same_name.py "$cur" "${newfiles[@]}"
               fi
             done
-          fi
-
-          for d in stage/*/; do
-            feat=$(basename "$d")
-            DEST="repo/aarch64_cortex-a53/ponwrt-k${KVER}/$feat"
-            mkdir -p "$DEST"
-            if [ "$PRUNE" = "true" ]; then
-              echo ">>> prune：清空 ponwrt-k${KVER}/$feat"
-              rm -f "$DEST"/*.apk "$DEST/packages.adb" "$DEST/SHA256SUMS"
-            fi
-            for f in "$d"*.apk; do
-              b=$(basename "$f")
-              if [ -f "$DEST/$b" ]; then
-                old=$(sha256sum "$DEST/$b" | cut -d' ' -f1)
-                new=$(sha256sum "$f" | cut -d' ' -f1)
-                if [ "$old" = "$new" ]; then echo "    相同，跳过 $b"; continue; fi
-                echo "    覆盖 $b（内容不同）"
-              fi
-              cp -f "$f" "$DEST/"
-            done
-          done
+          }
+          put_layer stage "$DEST_ROOT_S"
+          if [ "$HAS_K" = "1" ]; then put_layer stage-k "$DEST_ROOT_K"; fi
 
           # 逐能力重建索引：对目录里真实存在的 apk 全量做，索引与内容永远一致。
-          # 注意遍历的是仓库里已存在的目录（不是本次 stage 的目录）：kmods 清理可能把某个
-          # 能力目录的 kmod 删空，这种目录同样必须重建索引/SHA256SUMS，否则索引指向已删除的包。
-          for DEST in repo/aarch64_cortex-a53/ponwrt-k${KVER}/*/; do
-            [ -d "$DEST" ] || continue
-            feat=$(basename "$DEST")
-            apks=( "$DEST"*.apk )
-            if [ ${#apks[@]} -eq 0 ]; then
-              rm -f "$DEST/packages.adb" "$DEST/SHA256SUMS"
-              echo ">>> ponwrt-k${KVER}/$feat：已无 apk，删除索引"
-              continue
-            fi
-            if ! "$APKBIN" mkndx --root "$PWD/keys" --keys-dir "$PWD/keys" \
-                 --sign "$PWD/private-key.pem" --output "$DEST/packages.adb" "${apks[@]}" 2>"/tmp/idx-$feat.err"; then
-              cat "/tmp/idx-$feat.err"
-              echo "::error::$feat 索引生成/签名失败"
-              exit 1
-            fi
-            ( cd "$DEST" && sha256sum ./*.apk > SHA256SUMS )
-            echo ">>> ponwrt-k${KVER}/$feat：$(ls -1 "$DEST"/*.apk | wc -l) 个 apk，索引 $(stat -c%s "$DEST/packages.adb") 字节"
-          done
+          # 遍历仓库里已存在的目录（不是 stage 的目录），删除过包的目录同样要重建/清理索引。
+          reindex() {
+            local destroot="$1" DEST feat apks
+            for DEST in "repo/$destroot"/*/; do
+              [ -d "$DEST" ] || continue
+              feat=$(basename "$DEST")
+              apks=( "$DEST"*.apk )
+              if [ ${#apks[@]} -eq 0 ]; then
+                rm -f "$DEST/packages.adb" "$DEST/SHA256SUMS"
+                echo ">>> $destroot/$feat：已无 apk，删除索引"
+                continue
+              fi
+              if ! "$APKBIN" mkndx --root "$PWD/keys" --keys-dir "$PWD/keys" \
+                   --sign "$PWD/private-key.pem" --output "$DEST/packages.adb" "${apks[@]}" 2>"/tmp/idx-$feat.err"; then
+                cat "/tmp/idx-$feat.err"
+                echo "::error::$destroot/$feat 索引生成/签名失败"
+                exit 1
+              fi
+              ( cd "$DEST" && sha256sum ./*.apk > SHA256SUMS )
+              echo ">>> $destroot/$feat：$(ls -1 "$DEST"/*.apk | wc -l) 个 apk，索引 $(stat -c%s "$DEST/packages.adb") 字节"
+            done
+          }
+          reindex "$DEST_ROOT_S"
+          if [ "$HAS_K" = "1" ]; then reindex "$DEST_ROOT_K"; fi
+          # 空目录不留（共享层某能力无包时不留空壳）
+          find "repo/$DEST_ROOT_S" -maxdepth 1 -type d -empty -delete 2>/dev/null || true
+
+          # 内核层代次记账：只登记，不在这里删。保留几套、删哪一套由固件发布流统一决定
+          # （固件 + 内核层包 + kmod 是一套，必须一起留、一起删，见 fw-publish.yml）。
+          if [ "$HAS_K" = "1" ] && { [ "$GROUPS_IN" = "kmods" ] || [ "$GROUPS_IN" = "all" ]; }; then
+            mkdir -p repo/meta
+            python3 - "$DEST_ROOT_K" <<'PY'
+          import json, os, sys, time
+          newdir = sys.argv[1]
+          path = 'repo/meta/layers.json'
+          data = {'layers': []}
+          if os.path.exists(path):
+              try:
+                  data = json.load(open(path))
+              except Exception:
+                  data = {'layers': []}
+          rows = [r for r in data.get('layers', []) if isinstance(r, dict) and r.get('dir')]
+          for r in rows:
+              if r['dir'] == newdir:
+                  r['ts'] = int(time.time())
+                  break
+          else:
+              rows.append({'dir': newdir, 'ts': int(time.time()),
+                           'run': int(os.environ.get('RUN_NO') or 0)})
+          rows.sort(key=lambda r: r.get('ts', 0), reverse=True)
+          data['layers'] = rows
+          json.dump(data, open(path, 'w'), ensure_ascii=False, indent=1)
+          print('>>> 内核层次序（旧→新）：%s' % ' | '.join(r['dir'] for r in reversed(rows)))
+          PY
+          fi
 
           git -C repo add -A
           if git -C repo diff --cached --quiet; then
             echo ">>> 与仓库现状一致，无需提交"
             exit 0
           fi
-          git -C repo commit -m "publish: run=${{ github.run_number }} dev=${{ inputs.device }} groups=${{ inputs.groups }} k=$KVER"
+          git -C repo commit -m "publish: run=${RUN_NO} dev=${{ inputs.device }} groups=${{ inputs.groups }} k=$KVER${H8:+ h=$H8}"
           pushed=0
           for i in 1 2 3; do
             if git -C repo push origin "$IDX_BRANCH"; then pushed=1; break; fi
@@ -536,7 +755,8 @@ jobs:
             echo "::error::推送 apk 仓库失败"
             exit 1
           fi
-          echo ">>> 已发布：https://github.com/$DST_REPO/tree/$IDX_BRANCH/aarch64_cortex-a53/ponwrt-k${KVER}"
+          echo ">>> 已发布：https://github.com/$DST_REPO/tree/$IDX_BRANCH/$DEST_ROOT_S"
+          if [ "$HAS_K" = "1" ]; then echo ">>> 内核层：https://github.com/$DST_REPO/tree/$IDX_BRANCH/$DEST_ROOT_K"; fi
 
       - name: 汇总
         if: always()
@@ -548,10 +768,11 @@ jobs:
             echo "|---|---|---|---|"
             jq -r '.[] | "| \(.group) | \(.device) | \(.run_id) | \(.artifact) |"' /tmp/plan.json 2>/dev/null || true
             echo ""
-            if [ -d stage ]; then
-              echo "分组目录："
+            for root in stage stage-k; do
+              [ -d "$root" ] || continue
+              echo "分组目录（$root）："
               echo '```'
-              for d in stage/*/; do echo "$(basename "$d"): $(ls -1 "$d"*.apk 2>/dev/null | wc -l) 个"; done
+              for d in "$root"/*/; do echo "$(basename "$d"): $(ls -1 "$d"*.apk 2>/dev/null | wc -l) 个"; done
               echo '```'
-            fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"
