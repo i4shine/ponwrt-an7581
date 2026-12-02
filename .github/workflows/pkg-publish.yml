@@ -814,6 +814,52 @@ jobs:
           echo ">>> 已发布：https://github.com/$DST_REPO/tree/$IDX_BRANCH/$DEST_ROOT_S"
           if [ "$HAS_K" = "1" ]; then echo ">>> 内核层：https://github.com/$DST_REPO/tree/$IDX_BRANCH/$DEST_ROOT_K"; fi
 
+      - name: 清理过期预发布（每个前缀只留最近 2 个）
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
+        run: |
+          set -uo pipefail
+          set +e
+          # 预发布是按 run 号一路累积的，不清理会一直涨（旧的一版 300+ 个 asset 就是几百 MB）。
+          # 权威副本在软仓索引里，Release 只当"这一轮产物"的临时取用点：每类前缀留当前 + 上一代 2 个。
+          # 只按 tag 形状分组，不按 groups 输入分，避免一次只发一类时清不到别的类。
+          ok=0
+          for attempt in 1 2 3; do
+            if gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" \
+                 --jq '[.[] | {id,tag_name,created_at}]' > /tmp/rels.json; then ok=1; break; fi
+            echo "::warning::列 Release 失败（第 $attempt 次），10 秒后重试"
+            sleep 10
+          done
+          if [ "$ok" != 1 ] || [ ! -s /tmp/rels.json ]; then
+            echo "::warning::拿不到 Release 列表，本次跳过清理"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          rels = json.load(open('/tmp/rels.json', encoding='utf-8'))
+          def family(tag):
+              # pkgs-<dev>-rN / pkgs-extra-<dev>-rN / pkgs-legacy-<dev>-rN
+              m = re.match(r'^(pkgs-(?:extra-|legacy-)?[A-Za-z0-9_.\-]+)-r(\d+)$', tag)
+              if m: return m.group(1), int(m.group(2))
+              m = re.match(r'^(kmods-[a-z]+)-r(\d+)$', tag)
+              if m: return m.group(1), int(m.group(2))
+              return None, 0
+          fams, dele = {}, []
+          for r in rels:
+              f, n = family(r['tag_name'])
+              if not f: continue
+              fams.setdefault(f, []).append((n, r['created_at'], r))
+          for f, rs in fams.items():
+              rs.sort(key=lambda x: (x[0], x[1]), reverse=True)
+              dele.extend(x[2] for x in rs[2:])
+          for r in dele:
+              print('prune %s' % r['tag_name'])
+              subprocess.run(['gh','api','-X','DELETE','repos/%s/releases/%s' % (os.environ['GITHUB_REPOSITORY'], r['id'])], check=False)
+              subprocess.run(['gh','api','-X','DELETE','repos/%s/git/refs/tags/%s' % (os.environ['GITHUB_REPOSITORY'], r['tag_name'])], check=False)
+          print('pruned %d release(s)' % len(dele))
+          PY
+
       - name: 汇总
         if: always()
         run: |

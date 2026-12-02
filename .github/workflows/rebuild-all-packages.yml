@@ -179,12 +179,25 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          # 派发后不能直接 list --limit 1：新 run 还没注册时会抓到上一条旧 run，
+          # #4 就是这样把已经成功的 #26/#27 判成了 failure。先记 before，再等 id 变化。
+          before=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch master --limit 1 \
+                     --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+          echo ">>> 触发 pkg-publish.yml（ref=master groups=all idx_branch=repo）"
           gh workflow run pkg-publish.yml -R "$REPO" --ref master \
             -f device="${{ inputs.device }}" -f groups=all \
             -f idx_branch=repo -f prune=${{ inputs.prune }}
-          sleep 15
-          id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch master --limit 1 --json databaseId -q '.[0].databaseId')
+          id=""
+          for i in $(seq 1 60); do
+            sleep 5
+            id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch master --limit 1 \
+                   --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+            if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
+            id=""
+          done
+          [ -n "$id" ] || { echo "::error::pkg-publish 派发后 5 分钟内没等到新 run"; exit 1; }
+          echo ">>> pkg-publish run=$id"
           gh run watch "$id" -R "$REPO" --interval 30 --exit-status
 
   publish-wed:
@@ -197,10 +210,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.APK_REPO_TOKEN }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          # 同上：先记 before 再等 id 变化，避免抓到上一条旧 run。
+          before=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch "${{ env.WED_REF }}" --limit 1 \
+                     --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+          echo ">>> 触发 pkg-publish.yml（ref=${{ env.WED_REF }} groups=all idx_branch=repo-wed）"
           gh workflow run pkg-publish.yml -R "$REPO" --ref "${{ env.WED_REF }}" \
             -f device="${{ inputs.device }}" -f groups=all \
             -f idx_branch=repo-wed -f prune=${{ inputs.prune }}
-          sleep 15
-          id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch "${{ env.WED_REF }}" --limit 1 --json databaseId -q '.[0].databaseId')
+          id=""
+          for i in $(seq 1 60); do
+            sleep 5
+            id=$(gh run list -R "$REPO" --workflow pkg-publish.yml --branch "${{ env.WED_REF }}" --limit 1 \
+                   --json databaseId -q '.[0].databaseId // 0' 2>/dev/null || echo 0)
+            if [ -n "$id" ] && [ "$id" != "0" ] && [ "$id" != "$before" ]; then break; fi
+            id=""
+          done
+          [ -n "$id" ] || { echo "::error::pkg-publish 派发后 5 分钟内没等到新 run"; exit 1; }
+          echo ">>> pkg-publish run=$id"
           gh run watch "$id" -R "$REPO" --interval 30 --exit-status

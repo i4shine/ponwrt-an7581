@@ -328,6 +328,10 @@ jobs:
                   'run': int(built_run),
                   'commit': info.get('commit') or commit,
                   'kernel_version': info.get('kernel_version', 'unknown'),
+                  # 这两个字段必须一路带进 prepared.json，否则写 meta/fw 时
+                  # apk_repo.kernel 永远拼不出来，设备只能拿公共层、装不上 kmod。
+                  'kernel_config_hash': info.get('kernel_config_hash') or 'unknown',
+                  'kmod_vermagic': info.get('kmod_vermagic') or 'unknown',
                   'built_at': info.get('built_at', ''),
                   'name': base,
                   'sha256': real,
