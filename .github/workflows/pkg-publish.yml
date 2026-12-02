@@ -50,7 +50,7 @@ on:
         type: string
         default: ''
       prune:
-        description: '先清空目标能力目录再写（true=仓库只留本次内容；false=覆盖同名、保留其它包）'
+        description: '兼容旧调用的空参数：现在无论 true/false 都只删同名旧版，不会整目录清空'
         type: boolean
         default: false
       dry_run:
@@ -513,7 +513,6 @@ jobs:
           chmod +x "$APKBIN"
           KVER="${{ steps.kver.outputs.kver }}"
           GROUPS_IN="${{ inputs.groups }}"
-          PRUNE="${{ inputs.prune }}"
           REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${DST_REPO}.git"
           cat > /tmp/prune_same_name.py <<'PYEOF'
           import os
