@@ -83,6 +83,7 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: write
+      actions: write  # 编完后要派发 fw-publish 写 meta/fw 索引
 
     steps:
       - name: 检出源码树
@@ -1610,3 +1611,26 @@ jobs:
             if [ $((n % 10)) -eq 0 ]; then sleep 5; fi
           done
           echo ">>> kmod 预发布：本次上传 ${n} 个，release ${tag} 现有 $(gh release view "$tag" --json assets --jq '.assets | length' 2>/dev/null || echo '?') 个 asset"
+      - name: 派发固件索引发布（meta/fw）
+        # 固件 Release 是合并标签 v<时间>-<label>-r<run>，而 app 读的索引 meta/fw/<device>.json
+        # 由 fw-publish.yml 写入。r65 就漏了这一步，索引一直停在 r62，OTA 看不见新固件。
+        # 这里编完自动派发一次；失败不判构建失败（索引可单独补发）。
+        if: ${{ inputs.upload_release }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          idx=repo
+          [ "${{ inputs.apk_repo_branch }}" = "repo-wed" ] && idx=repo-wed
+          for attempt in 1 2 3; do
+            if gh workflow run fw-publish.yml -R "$GITHUB_REPOSITORY" \
+                 -f devices=all -f source_run="${{ github.run_id }}" \
+                 -f idx_branch="$idx" -f dry_run=false -f force_republish=false; then
+              echo ">>> 已派发 fw-publish：索引分支 $idx，源 run（本 run）${{ github.run_id }}"
+              exit 0
+            fi
+            echo "::warning::派发 fw-publish 失败（第 $attempt 次），30 秒后重试"
+            sleep 30
+          done
+          echo "::warning::派发 fw-publish 连续失败，请手工补：gh workflow run fw-publish.yml -f devices=all -f source_run=${{ github.run_id }} -f idx_branch=$idx"
