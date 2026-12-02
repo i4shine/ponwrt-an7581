@@ -1196,26 +1196,40 @@ jobs:
           retention-days: 14
 
       - name: Publish prerelease (apk + public key, 长期保留)
-        # 只在构建成功且确有 apk 时发布：空 run 曾留下 r29/r30 两个只含公钥的空预发布
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
+          set +e
           shopt -s nullglob
-          files=(output/*)
+          # 不能一个个 apk 当 asset 传：一次任务 150+ 个包就是 150+ 次 API 调用，几个 job 并行
+          # 直接把 installation 配额打空（r107 连 release view 都 403，退避 21 分钟也救不回来）。
+          # apk 打成单个 tar.gz，只占 1 次上传；公钥与清单单独放。发布流取的是 artifact，不依赖这里。
           apks=(output/*.apk)
-          if [ ${#files[@]} -eq 0 ] || [ ${#apks[@]} -eq 0 ]; then
-            echo "::warning::没有 apk 产物，跳过预发布（避免空 release）"
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::warning::output 里没有 apk，跳过预发布"
             exit 0
           fi
           tag="pkgs-extra-${{ inputs.device }}-r${{ github.run_number }}"
-          # artifact 只保留 14 天，Release 资产长期可用；公钥随包一起发布
+          ( cd output && sha256sum *.apk > apk-sha256.txt 2>/dev/null )
+          tar_out="apks-${tag}.tar.gz"
+          if ! tar -C output -czf "$tar_out" *.apk apk-sha256.txt 2>/dev/null; then
+            echo "::error::打包 apk 失败"
+            exit 1
+          fi
+          echo ">>> 打包 ${#apks[@]} 个 apk -> $tar_out（$(du -h "$tar_out" | cut -f1)）"
+          files=("$tar_out")
+          for f in output/public-key.pem output/public-key.pem.sha256; do
+            [ -f "$f" ] && files+=("$f")
+          done
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "${files[@]}" --clobber
+            echo ">>> 复用已有预发布 $tag"
           else
-            gh release create "$tag" "${files[@]}" \
+            gh release create "$tag" \
               --prerelease \
               --title "apk $tag" \
-              --notes "自动预发布：device=${{ inputs.device }} run=${{ github.run_number }} commit=${{ github.sha }}；含本次 apk 与签名公钥 public-key.pem(.sha256)。安装：public-key.pem 放到 /etc/apk/keys/ 后 apk add，或 apk add --allow-untrusted --no-network。"
+              --notes "自动预发布：device=${{ inputs.device }} run=${{ github.run_number }} commit=${{ github.sha }}；apk 全部在压缩包里（解包后按 apk-sha256.txt 核对），签名公钥 public-key.pem(.sha256) 单独放。安装：public-key.pem 放到 /etc/apk/keys/ 后 apk add，或 apk add --allow-untrusted --no-network。"
           fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          echo ">>> 已发布 $tag：${#files[@]} 个资产（apk 已打包）"

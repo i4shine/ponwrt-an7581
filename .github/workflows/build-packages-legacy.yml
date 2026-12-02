@@ -1040,23 +1040,36 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
+          set +e
           shopt -s nullglob
-          files=(output/*)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::warning::output 为空，跳过本仓预发布"
+          # 不能一个个 apk 当 asset 传：一次任务 150+ 个包就是 150+ 次 API 调用，几个 job 并行
+          # 直接把 installation 配额打空（r107 连 release view 都 403，退避 21 分钟也救不回来）。
+          # apk 打成单个 tar.gz，只占 1 次上传；公钥与清单单独放。发布流取的是 artifact，不依赖这里。
+          apks=(output/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::warning::output 里没有 apk，跳过预发布"
             exit 0
           fi
           tag="pkgs-legacy-${{ inputs.device }}-r${{ github.run_number }}"
+          ( cd output && sha256sum *.apk > apk-sha256.txt 2>/dev/null )
+          tar_out="apks-${tag}.tar.gz"
+          if ! tar -C output -czf "$tar_out" *.apk apk-sha256.txt 2>/dev/null; then
+            echo "::error::打包 apk 失败"
+            exit 1
+          fi
+          echo ">>> 打包 ${#apks[@]} 个 apk -> $tar_out（$(du -h "$tar_out" | cut -f1)）"
+          files=("$tar_out")
+          for f in output/public-key.pem output/public-key.pem.sha256; do
+            [ -f "$f" ] && files+=("$f")
+          done
           if gh release view "$tag" >/dev/null 2>&1; then
             echo ">>> 复用已有预发布 $tag"
           else
             gh release create "$tag" \
               --prerelease \
               --title "apk $tag" \
-              --notes "device=${{ inputs.device }} run=${{ github.run_number }} commit=${{ github.sha }}；同私钥签名，公钥 public-key.pem(.sha256) 随包发布。"
+              --notes "device=${{ inputs.device }} run=${{ github.run_number }} commit=${{ github.sha }}；同私钥签名，apk 全部在压缩包里（解包后按 apk-sha256.txt 核对），公钥 public-key.pem(.sha256) 单独放。"
           fi
-          # 一次性丢几百个资产会撞 GitHub 二级限流（HTTP 403 secondary rate limit），
-          # 改成一个一个传、失败退避重试；仍失败的记账后统一报错（重跑会 --clobber 补齐）。
           fail=0
           for f in "${files[@]}"; do
             ok=0
@@ -1069,11 +1082,9 @@ jobs:
               echo "::warning::上传最终失败：$f"
               fail=1
             fi
-            sleep 1
           done
           if [ "$fail" -ne 0 ]; then
-            echo "::error::有资产没传上去（多为 GitHub 二级限流；重跑本工作流会 --clobber 补齐）"
+            echo "::error::有资产没传上去（多为 GitHub 限流；重跑本工作流会 --clobber 补齐）"
             exit 1
           fi
           echo ">>> 已发布 $tag：${#files[@]} 个资产"
-

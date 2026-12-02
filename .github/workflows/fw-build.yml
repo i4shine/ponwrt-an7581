@@ -1607,24 +1607,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          # 只收集真实存在的文件。nullglob 不作用于字面路径（kmods/public-key.pem 写死在
-          # 数组里），缺文件时 gh 会报 `no matches found` 并让整个 job 失败——那属于
-          # “构建被取消/没跑起来”，不该记成编译失败。
+          set +e
+          # 不能再用"一个 apk 一个 asset"的老办法：600 多个包就是 600 多次 API 调用，
+          # 两三个 job 并行就把 installation 配额打空（r67 连续 6 次 403 rate limit，
+          # 退避 21 分钟仍然失败，连带把固件 job 判成失败）。apk 本体打成单个 tar.gz，
+          # 只占 1 次上传；清单与公钥单独放，方便核对。发布流不读这个 Release 的 asset
+          # （pkg-publish 直接取本 run 的 artifact 里的 kmods/），所以打包不影响链路。
           files=()
-          for f in kmods/*.apk kmods/public-key.pem kmods/public-key.pem.sha256; do
-            [ -f "$f" ] && files+=("$f")
-          done
-          if [ ${#files[@]} -eq 0 ]; then
+          tag="kmods-${{ inputs.label }}-r${{ github.run_number }}"
+          kver=$(awk -F= '/^kernel_version=/{print $2}' output/build-info.txt 2>/dev/null | head -n1 || true)
+          apk_n=$(ls kmods/*.apk 2>/dev/null | wc -l)
+          if [ "$apk_n" -eq 0 ]; then
             echo "::warning::没有 kmod 产物（构建未完成或已取消），跳过预发布"
             exit 0
           fi
-          tag="kmods-${{ inputs.label }}-r${{ github.run_number }}"
-          kver=$(awk -F= '/^kernel_version=/{print $2}' output/build-info.txt 2>/dev/null | head -n1 || true)
+          # 清单：文件名 + sha256 + 大小，解包前后都能核对
+          ( cd kmods && sha256sum *.apk > apk-sha256.txt 2>/dev/null )
+          tar_out="kmod-apks-${tag}.tar.gz"
+          if ! tar -C kmods -czf "$tar_out" $(cd kmods && ls *.apk) apk-sha256.txt 2>/dev/null; then
+            echo "::error::打包 kmod apk 失败"
+            exit 1
+          fi
+          echo ">>> 打包 $apk_n 个 apk -> $tar_out（$(du -h "$tar_out" | cut -f1)）"
+          files+=("$tar_out")
+          for f in kmods/public-key.pem kmods/public-key.pem.sha256 output/build-info.txt; do
+            [ -f "$f" ] && files+=("$f")
+          done
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" \
               --prerelease \
               --title "kmod apks $tag" \
-              --notes "机型类别 ${{ inputs.label }}（${{ inputs.device_list }}）；内核 ${kver:-unknown}；与本次固件同一次构建、同一棵树产出，vermagic 见 artifact 里的 build-info.txt。发布入口会把它们归入 ufo1cn/ponwrt-apk-repo 的 ${{ inputs.apk_repo_branch }} 分支的 ponwrt-k<kver>/<能力>/ 并重建签名索引；装包前把 public-key.pem 放 /etc/apk/keys/ 即可免 --allow-untrusted。"
+              --notes "机型类别 ${{ inputs.label }}（${{ inputs.device_list }}）；内核 ${kver:-unknown}；与本次固件同一次构建、同一棵树产出，vermagic 见 artifact 里的 build-info.txt。**apk 全部在 \`$tar_out\` 里**（单个压缩包，避免逐个 asset 触发 API 限流），解包后按 apk-sha256.txt 核对。发布入口会把它们归入 ufo1cn/ponwrt-apk-repo 的 ${{ inputs.apk_repo_branch }} 分支的 ponwrt-k<kver>/<能力>/ 并重建签名索引；装包前把 public-key.pem 放 /etc/apk/keys/ 即可免 --allow-untrusted。"
           fi
           existing=$(gh release view "$tag" --json assets --jq '.assets[].name' 2>/dev/null || true)
           upload_with_retry() {

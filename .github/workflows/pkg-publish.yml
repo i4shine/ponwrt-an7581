@@ -314,6 +314,11 @@ jobs:
       - name: 按机型能力归类 apk
         run: |
           set -uo pipefail
+          # GitHub 的 run 默认是 `bash -e`：任何中间命令返回非 0 会立刻结束本步骤，
+          # 连自己的 ::error:: 都来不及打印（run 24/25 都是这样莫名 exit 2 的——
+          # `ls -d stage/*/<包名> ... | wc -l` 在某个包没配到目录时 ls 返回 2，
+          # pipefail 把 2 传给赋值，-e 直接退出）。这里关掉 -e，失败一律由 fail 变量收口。
+          set +e
           # 注意：这里绝不能开 nullglob。归类表里写的是通配符本身（kmod-usb-*），
           # 一旦 nullglob 生效，"for p in $pats" 里没匹配到文件名的模式会被整个吞掉，
           # 结果所有包静默落进 common（run 2 就是 common=460 这么来的）。
@@ -520,9 +525,17 @@ jobs:
             done
           done
           for b in "${!dir_of[@]}"; do
-            n=$(ls -d stage/*/"$b" stage-k/*/"$b" 2>/dev/null | wc -l)
+            # ls 在某个 glob 没配到时返回 2，pipefail 会把 2 传出去（配合 -e 直接中断 job）
+            n=$( { ls -d stage/*/"$b" stage-k/*/"$b" 2>/dev/null || true; } | wc -l )
             if [ "$n" -gt 1 ]; then echo "::error::$b 同时出现在多个能力目录"; fail=1; fi
           done
+          # 落地校验：每个"应该进仓库"的包（sha_of 里还在的键）都必须真的落到暂存目录。
+          # 少了就是 cp 失败/被静默跳过，不能发一个缺包的索引出去。
+          find stage stage-k -name '*.apk' -printf '%f\n' 2>/dev/null | sort -u > /tmp/staged.txt
+          for b in "${!sha_of[@]}"; do
+            grep -qxF "$b" /tmp/staged.txt || { echo "::error::$b 没有落到暂存目录（cp 失败或被跳过）"; fail=1; }
+          done
+          echo ">>> 应发布 $((${#sha_of[@]})) 个，已落地 $(wc -l < /tmp/staged.txt) 个"
           # 分层自检：kmod 一个都不能落进共享层
           if ls stage/*/kmod-*.apk >/dev/null 2>&1; then
             echo "::error::共享层里出现了 kmod 包：$(ls stage/*/kmod-*.apk | head -n5 | tr '\n' ' ')"
