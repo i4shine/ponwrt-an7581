@@ -379,30 +379,87 @@ jobs:
             echo "::error::缺少 APK_REPO_TOKEN，无法在 apk-repo 建 Release"
             exit 1
           fi
-          python3 - <<'PY' > rels.tsv
-          import json, os, sys
-          for m in json.load(open('prepared.json', encoding='utf-8')):
-              if m.get('unchanged'):
-                  print('>>> 跳过 %s：镜像内容与已发布版本相同，不新建 Release' % m['device'], file=sys.stderr)
+          # 内容相同的固件不重复占一份存储：已有 Release 的 body 里记着 content-digest，
+          # 命中同一个镜像 sha256 就直接沿用那个 tag，不新建、不重复上传。
+          : > /tmp/extags.tsv
+          if gh api "repos/$DST_REPO/releases?per_page=100" --paginate \
+               --jq '.[] | [.tag_name, ((.body // "") | tostring)] | @base64' > /tmp/relraw.txt 2>/tmp/relraw.err; then
+            python3 - <<'PY'
+          import base64, json
+          out = []
+          for line in open('/tmp/relraw.txt', encoding='utf-8'):
+              line = line.strip()
+              if not line:
                   continue
-              tag = 'fw-%s%s-r%s-%s' % (m['device'], '' if os.environ.get('IDX_BRANCH', 'repo') == 'repo' else '-' + os.environ['IDX_BRANCH'].replace('repo-', ''), m['run'], m['commit'][:7])
-              print('\t'.join([m['device'], tag, m['name'], m['dir']]))
+              try:
+                  tag, body = json.loads(base64.b64decode(line).decode('utf-8'))
+              except Exception:
+                  continue
+              dig = ''
+              for ln in (body or '').splitlines():
+                  if ln.strip().lower().startswith('content-digest:'):
+                      dig = ln.split(':', 1)[1].strip().lower()
+              if dig.startswith('sha256:'):
+                  dig = dig.split(':', 1)[1].strip()
+              if tag.startswith('fw-') and dig:
+                  out.append('%s\t%s' % (dig, tag))
+          open('/tmp/extags.tsv', 'w', encoding='utf-8').write('\n'.join(sorted(set(out))) + ('\n' if out else ''))
           PY
-          if [ ! -s rels.tsv ]; then
-            echo ">>> 本次没有需要发版的机型（全部内容未变）"
+            echo ">>> 已知固件内容指纹 $(wc -l < /tmp/extags.tsv) 条"
+          else
+            echo "::warning::读不到既有 Release 列表，本次不去重"
           fi
-          while IFS=$'\t' read -r dev tag name dir; do
+          python3 - <<'PY'
+          import json, os, sys
+          branch = os.environ.get('IDX_BRANCH', 'repo')
+          wed = '' if branch == 'repo' else '-' + branch.replace('repo-', '')
+          ext = {}
+          for ln in open('/tmp/extags.tsv', encoding='utf-8'):
+              if '\t' in ln:
+                  d, t = ln.rstrip('\n').split('\t', 1)
+                  ext.setdefault(d, []).append(t)
+          items = json.load(open('prepared.json', encoding='utf-8'))
+          rows, reused = [], 0
+          for m in items:
+              dev = m['device']
+              tag = 'fw-%s%s-r%s-%s' % (dev, wed, m['run'], m['commit'][:7])
+              m['release_tag'] = tag
+              m.pop('reused', None)
+              if m.get('unchanged'):
+                  print('>>> 跳过 %s：镜像与索引里已发布的版本相同' % dev, file=sys.stderr)
+                  continue
+              hit = [t for t in ext.get(m['sha256'].lower(), [])
+                     if t.startswith('fw-%s' % dev) and (('-wed-r' in t) == bool(wed))]
+              if hit:
+                  m['release_tag'] = hit[0]
+                  m['reused'] = hit[0]
+                  reused += 1
+                  print('>>> %s 与已有 %s 内容完全相同，沿用该 Release 不重复保存' % (dev, hit[0]), file=sys.stderr)
+                  continue
+              rows.append('\t'.join([dev, tag, m['name'], m['dir'], m['sha256']]))
+          json.dump(items, open('prepared.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+          open('/tmp/rels.tsv', 'w', encoding='utf-8').write('\n'.join(rows) + ('\n' if rows else ''))
+          print('>>> 复用 %d 个机型，新建 %d 个机型' % (reused, len(rows)), file=sys.stderr)
+          PY
+          if [ ! -s /tmp/rels.tsv ]; then
+            echo ">>> 本次没有需要新建的机型（内容未变或与已有 Release 完全相同）"
+          fi
+          while IFS=$'\t' read -r dev tag name dir sha; do
+            [ -n "${dev:-}" ] || continue
             echo ">>> 上传 $dev -> $tag"
             files=("$dir/$name" "$dir/$name.sha256")
             man=$(python3 -c "import json;m=[x for x in json.load(open('prepared.json',encoding='utf-8')) if x['device']=='$dev'][0];print(m['manifest'] or '')")
+            kern=$(python3 -c "import json;m=[x for x in json.load(open('prepared.json',encoding='utf-8')) if x['device']=='$dev'][0];print((m.get('kernel_version') or '-')+' / '+((m.get('kernel_config_hash') or 'unknown')[:8]))")
             [ -n "$man" ] && files+=("$dir/$man")
             notes="PonWrt 固件 $dev
           源构建 run：$tag
           镜像：$name
+          内核：$kern
+          content-digest: sha256:$sha
           sha256 见同名 .sha256 附件；索引由 meta/fw/$dev.json 指向本 Release。"
             gh release create "$tag" -R "$DST_REPO" --title "$dev $tag" --notes "$notes" "${files[@]}" \
               || gh release upload "$tag" -R "$DST_REPO" --clobber "${files[@]}"
-          done < rels.tsv
+          done < /tmp/rels.tsv
 
       - name: 更新软仓固件索引
         if: ${{ !inputs.dry_run }}
@@ -436,6 +493,8 @@ jobs:
                   'source_workflow': m['workflow'],
                   'commit': m['commit'],
                   'kernel_version': m['kernel_version'],
+                  'kernel_config_hash': m.get('kernel_config_hash', ''),
+                  'kmod_vermagic': m.get('kmod_vermagic', ''),
                   'built_at': m['built_at'],
                   'sysupgrade': {
                       'name': m['name'],
@@ -444,6 +503,13 @@ jobs:
                       'url': url,
                   },
               }
+              # 在线源分两层：base 与内核无关；kernel 与本机指纹成对，设备按指纹拼目录。
+              # 内核版本/指纹缺失（老产物没有 build-info）时不写，免得给出拼不出来的地址。
+              kv, kh = m.get('kernel_version') or '', (m.get('kernel_config_hash') or '')
+              if kv and kv != 'unknown':
+                  d['apk_repo'] = {'base': 'aarch64_cortex-a53/ponwrt-k%s' % kv}
+                  if kh and kh != 'unknown':
+                      d['apk_repo']['kernel'] = 'aarch64_cortex-a53/ponwrt-k%s-%s' % (kv, kh[:8])
               if m.get('manifest'):
                   d['manifest'] = {
                       'name': m['manifest'],
@@ -454,6 +520,43 @@ jobs:
                   f.write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
               print('index ->', p)
               print('  tag=%s run=%s' % (tag, m['run']))
+          PY
+          # 内核层与固件成对收拾：固件、内核层包、kmod 是同一套，只留最近 2 套。
+          # 两条硬保护：① meta/fw/*.json 里 apk_repo.kernel 正在指向的目录绝不删（删了设备装 kmod 会 404）；
+          #             ② 只删 layers.json 里登记过的目录——仓库里来路不明的目录不碰。
+          python3 - <<'PY'
+          import glob, json, os, shutil
+          protected = set()
+          for fn in glob.glob('idx/meta/fw/*.json'):
+              try:
+                  v = json.load(open(fn, encoding='utf-8')).get('apk_repo', {}).get('kernel') or ''
+              except Exception:
+                  v = ''
+              if v:
+                  protected.add(v.rstrip('/').rsplit('/', 1)[-1])
+          lp = 'idx/meta/layers.json'
+          if not os.path.exists(lp):
+              print('>>> 没有 meta/layers.json，跳过内核层清理')
+              raise SystemExit(0)
+          data = json.load(open(lp, encoding='utf-8'))
+          rows = [r for r in data.get('layers', []) if isinstance(r, dict) and r.get('dir')]
+          rows.sort(key=lambda r: r.get('ts', 0), reverse=True)
+          keep, drop = [], []
+          for r in rows:
+              name = r['dir'].rstrip('/').rsplit('/', 1)[-1]
+              (keep if (len(keep) < 2 or name in protected) else drop).append(r)
+          for r in drop:
+              p = os.path.join('idx', r['dir'])
+              if os.path.isdir(p):
+                  shutil.rmtree(p)
+                  print('>>> 淘汰内核层 %s（连同那一代的固件、kmod 一起作废）' % r['dir'])
+              else:
+                  print('>>> 内核层 %s 已不存在，只清记账' % r['dir'])
+          data['layers'] = keep
+          json.dump(data, open(lp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+          if protected:
+              print('>>> 索引仍指向的内核层（不删）：%s' % ', '.join(sorted(protected)))
+          print('>>> 现有内核层：%s' % ' | '.join(r['dir'] for r in keep))
           PY
           git -C idx add -A
           devs=$(ls prep | paste -sd, -)
@@ -498,7 +601,7 @@ jobs:
               return 0
             fi
             KIND="$kind" REPO="$repo" python3 - <<'PY'
-          import json, os, re, subprocess
+          import glob, json, os, re, subprocess
           kind = os.environ['KIND']; repo = os.environ['REPO']
           keep_dev = int(os.environ.get('KEEP_PER_DEVICE', '2'))
           rels = json.load(open('rels-%s.json' % kind, encoding='utf-8'))
@@ -517,6 +620,18 @@ jobs:
                   m = re.match(r'^v[0-9][0-9a-z.\-]*-(all|wed)-r(\d+)$', tag)
                   if m: return ('fwrel', m.group(1)), int(m.group(2))
               return None, 0
+          # 索引正在指向的 tag 一律不许删：内容去重后，最新发布的机型可能沿用一份很旧的
+          # Release（回退固件时就会这样），只看 run 号会把索引目标当"过时"删掉。
+          protected = set()
+          for fn in glob.glob('idx/meta/fw/*.json'):
+              try:
+                  t = json.load(open(fn, encoding='utf-8')).get('tag')
+              except Exception:
+                  continue
+              if t:
+                  protected.add(t)
+          if protected:
+              print('index-protected: %s' % ', '.join(sorted(protected)))
           fams, dele = {}, []
           for r in rels:
               f, rn = family(r['tag_name'])
@@ -525,8 +640,11 @@ jobs:
           for f, rs in fams.items():
               # 按 run 号判新旧：created_at 在并发发布时可能把刚发的版本排在后面而被误删
               rs.sort(key=lambda x: (x[0], x[1]), reverse=True)
-              limit = 1 if kind != 'fw' else keep_dev
+              # 固件那一侧（apk-repo 的 fw-*、本仓的合并 v*-rN 与 kmods-*）都留 2 套：
+              # 一套是当前、一套是上一版（老设备回退/升级途中要用上一版的 kmod）
+              limit = keep_dev if kind == 'fw' else 2
               dele.extend(x[2] for x in rs[limit:])
+          dele = [r for r in dele if r['tag_name'] not in protected]
           for r in dele:
               print('prune %s %s' % (repo, r['tag_name']))
               subprocess.run(['gh','api','-X','DELETE','repos/%s/releases/%s' % (repo, r['id'])], check=False)
