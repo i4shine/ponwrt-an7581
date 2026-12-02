@@ -482,8 +482,21 @@ jobs:
           set -euo pipefail
           prune_repo() {
             repo="$1"; kind="$2"
-            gh api --paginate "repos/$repo/releases?per_page=100" \
-              --jq '[.[] | {id,tag_name,created_at}] | sort_by(.created_at) | reverse' > "rels-$kind.json"
+            # Release 列表偶发 502（补发 r65 索引时就赶上一次）：清理只是收尾，
+            # 不该把整个发布判失败，故重试 3 次，仍拿不到就跳过这一仓。
+            ok=0
+            for attempt in 1 2 3; do
+              if gh api --paginate "repos/$repo/releases?per_page=100" \
+                   --jq '[.[] | {id,tag_name,created_at}] | sort_by(.created_at) | reverse' > "rels-$kind.json"; then
+                ok=1; break
+              fi
+              echo "::warning::列 $repo 的 Release 失败（第 $attempt 次），10 秒后重试"
+              sleep 10
+            done
+            if [ "$ok" != "1" ] || [ ! -s "rels-$kind.json" ]; then
+              echo "::warning::拿不到 $repo 的 Release 列表，本次跳过该仓清理"
+              return 0
+            fi
             KIND="$kind" REPO="$repo" python3 - <<'PY'
           import json, os, re, subprocess
           kind = os.environ['KIND']; repo = os.environ['REPO']
@@ -521,8 +534,8 @@ jobs:
           print('pruned %d in %s' % (len(dele), repo))
           PY
           }
-          prune_repo "$DST_REPO" fw
-          prune_repo "$SRC_REPO" other
+          prune_repo "$DST_REPO" fw || echo "::warning::apk-repo 清理失败，不影响索引"
+          prune_repo "$SRC_REPO" other || echo "::warning::固件仓清理失败，不影响索引"
 
       - name: 汇总
         if: always()
