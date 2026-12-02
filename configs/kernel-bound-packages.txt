@@ -1,0 +1,25 @@
+# 与内核配置绑定、但包名不带 kmod-/kernel- 前缀的包。
+#
+# 入表依据（源码审计，2026-12 全量 787 包逐个看 Makefile）：
+#   * 读 $(LINUX_DIR)/.config（含 include 后 grep NETFILTER）
+#   * 或 STAMP_CONFIGURED 里用内核 .config 算 md5 当配置戳
+# 这类包一换内核配置就可能编译结果/行为变化，不能跟共享层（跨内核沿用）混放，
+# 归到内核层 ponwrt-k<内核版本>-<内核配置指纹8位>/ 下，与固件、kmod 成对保存。
+#
+# 不要凭包名感觉往里加：加错会把可以跨内核沿用的用户态包锁死在内核层。
+# 只引用 include/kernel.mk、但产出纯用户态二进制的包（appfilter、base-files、ip-full、
+# libcap、ppp、samba4、tc-* 等 13 个）不在此列，仍留在共享层。
+
+# netfilter 用户态工具：源码 include $(LINUX_DIR)/.config 取 NETFILTER 特性，
+# 并用 .config 的 md5 当 STAMP_CONFIGURED，内核配置一变就要重编
+iptables-nft
+ip6tables-nft
+iptables-mod-extra
+xtables-nft
+libiptext0
+libiptext6-0
+libiptext-nft0
+libxtables12
+
+# 从内核树里拷源码编（$(LINUX_DIR)/tools/usb/usbip），版本随内核走
+usbip
