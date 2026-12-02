@@ -92,7 +92,11 @@ package/feeds/luci/luci-app-appfilter|luci-app-appfilter|required
 # 由固件流编出（configs/features/kmod-repo.config），CGROUPS/NAMESPACES 由
 # target/linux/airoha/an7581/config-6.18 打开。
 package/feeds/packages/libseccomp|libseccomp|required
-package/feeds/packages/docker-compose|docker-compose|optional
+# 【不在包流】docker-compose 只依赖 docker（dockerd），本身是用户态，但包流里编它
+# 会把 dockerd 的依赖闭包（iptables → firewall/fullconenat）拉进编译器，fullconenat
+# 的 KERNEL_MAKE 段要 build_dir 里的 linux-<ver>/.config，包流没有内核树，必然炸
+# （r66 的 incremental wed 就是这么挂的）。所以它跟 docker 链一起由固件流编，
+# 产物再由发布流收进软仓共享层（固件产物里的用户态包，包流没同名包时补位）。
 # iptables 用 nft 变体：与本固件 firewall4（nftables）同一条路线，
 # apk 名分别是 iptables-nft / ip6tables-nft，但 PROVIDES iptables / ip6tables。
 # 【不进包流】该 Makefile 编译期要 -I$(LINUX_DIR)/user_headers/include、

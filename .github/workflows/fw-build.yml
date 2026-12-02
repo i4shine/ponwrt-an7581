@@ -994,11 +994,15 @@ jobs:
           # 否则设备换内核后会照装不误、装完起不来。这里用机械判据卡死：
           #   ① 包名 kmod-* / kernel-* → 必须声明 kernel 依赖（kernel 包自身除外）
           #   ② 其他包 → 不允许声明 kernel 依赖（防止随手 +kernel 把用户态包拖进内核换代）
-          # 依赖在 apk 控制段里是"长度前缀字符串"，kernel 这个 token 编码为 \x06kernel，直接找字节。
+          # 依赖在 apk 元数据里是"长度前缀字符串"，真依赖长这样：\x06kernel+6.18.60~<指纹>-r1，
+          # 所以判据必须带上版本约束（+ / = 后跟数字）。只找 \x06kernel 会被二进制里的字符串误判：
+          # containerd / dockerd 这类 Go 包里 protobuf 定义就有 \x06kernel\x18\x02（长度 6 + 字段号），
+          # 数据段一命中就会把用户态包错判成内核侧包。
           python3 - <<'PY'
           import os, re, sys, zlib
           root = 'kmods'
           expect_dep = re.compile(r'^(?:kmod-|kernel-)')
+          kernel_dep = re.compile(rb'\x06kernel[+=~][0-9]')
           bad = []
           n_k = n_u = 0
           for fn in sorted(os.listdir(root)):
@@ -1019,7 +1023,7 @@ jobs:
                   rest = d.unused_data
                   if not rest:
                       break
-              has_kernel_dep = any(b'\x06kernel' in b for b in blobs)
+              has_kernel_dep = any(kernel_dep.search(b) for b in blobs)
               if pkg == 'kernel':
                   continue
               if expect_dep.match(pkg):

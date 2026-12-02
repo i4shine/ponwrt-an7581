@@ -346,15 +346,90 @@ jobs:
             echo "::error::归类函数自检失败（kmod-rtw88 判为 $probe）"
             exit 1
           fi
+          # 包名解析统一走 apk 元数据：文件名切版本号在 libiptext6-0 / git-<hash> / v4-* 这类
+          # 名字上会切错（libiptext6-0-1.0-r1.apk 会被切成 libiptext6），而内核层归属完全靠包名
+          # 比对，切错就会漏判。先一次性建表，后面按包名比较的地方都查表。
+          # 注意 pkg_of 必须在本步骤内定义：之前的版本把定义写在"发布到软仓"步骤里，
+          # 这里调用时 command not found，p 变空后 grep -qxF "" 又正好命中清单里的空行，
+          # 结果所有用户态包都被判成内核层（run 24 就是这么挂的）。
+          python3 - in/*/output/*.apk in/*/kmods/*.apk > /tmp/pkgname.tsv <<'PY' || true
+          import os, re, sys, zlib
+
+
+          def first_segment(path):
+              with open(path, 'rb') as f:
+                  raw = f.read()
+              if raw[:3] != b'ADB':
+                  return b''
+              for off in (4, 3, 5, 6, 8):
+                  try:
+                      out = zlib.decompressobj(-15).decompress(raw[off:])
+                      if out:
+                          return out
+                  except Exception:
+                      continue
+              return b''
+
+
+          def parse_name(path):
+              b = os.path.basename(path)[:-4]
+              blob = b''
+              try:
+                  blob = first_segment(path)
+              except Exception:
+                  blob = b''
+              best = None
+              if blob:
+                  for i, ch in enumerate(b):
+                      if ch != '-':
+                          continue
+                      name, ver = b[:i], b[i + 1:]
+                      if not (1 < len(name) < 64 and 0 < len(ver) < 64):
+                          continue
+                      pat = bytes([len(name)]) + name.encode() + bytes([len(ver)]) + ver.encode()
+                      pos = blob.find(pat)
+                      if pos >= 0 and (best is None or (pos, -len(name)) < (best[0], -len(best[1]))):
+                          best = (pos, name)
+              if best:
+                  return best[1]
+              m = re.match(r'^(.*?)-\d[0-9A-Za-z.+_~]*(?:-r\d+)?$', b)
+              return m.group(1) if m and len(m.group(1)) > 1 else b
+
+
+          for p in sys.argv[1:]:
+              if p.endswith('.apk') and os.path.exists(p):
+                  print('%s\t%s' % (os.path.basename(p), parse_name(p)))
+          PY
+          echo ">>> 包名表：$(wc -l < /tmp/pkgname.tsv) 条"
+          declare -A PKGNAME=()
+          while IFS=$'\t' read -r _f _n; do
+            [ -n "${_f:-}" ] && PKGNAME["$_f"]="$_n"
+          done < /tmp/pkgname.tsv
+          pkg_of() {
+            local b="$1"
+            if [ -n "${PKGNAME[$b]:-}" ]; then printf '%s\n' "${PKGNAME[$b]}"; return 0; fi
+            printf '%s\n' "$b" | sed -E 's/-[0-9][0-9A-Za-z.+_~]*(-r[0-9]+)?\.apk$//'
+          }
           # 内核层判定：包名前缀 + 显式清单（读内核 .config / 取内核树的那些用户态包）
           KLIST="configs/kernel-bound-packages.txt"
           is_kernel_layer() {
             local b="$1" p
             case "$b" in kmod-*|kernel-*|kernel.*) return 0 ;; esac
             p=$(pkg_of "$b")
+            # 空包名绝不能拿去 grep：grep -qxF "" 会命中清单里的空行，等于"全部命中"
+            [ -n "$p" ] || return 1
             if [ -f "$KLIST" ] && grep -qxF "$p" "$KLIST"; then return 0; fi
             return 1
           }
+          # 自检：清单里的 usbip 必须判成内核层、containerd 必须判成共享层，
+          # 否则说明包名解析或清单读取又是坏的（run 24 的教训）
+          for probe in "usbip-2.0-r15.apk:0" "containerd-2.2.5-r1.apk:1"; do
+            is_kernel_layer "${probe%%:*}" && r=0 || r=1
+            if [ "$r" != "${probe##*:}" ]; then
+              echo "::error::内核层判定自检失败（${probe%%:*} 判为 $([ $r = 0 ] && echo 内核层 || echo 共享层)）"
+              exit 1
+            fi
+          done
           if [ -f "$KLIST" ]; then
             echo ">>> 内核层附加清单：$(grep -cv '^#\|^$' "$KLIST" || true) 条"
           else
@@ -362,46 +437,22 @@ jobs:
           fi
           rm -rf stage stage-k && mkdir -p stage stage-k
           : > /tmp/dup-same-name.txt
-          # 固件流已产出的包由固件流负责，包流不重复发布：
-          # libopenssl3 / base-files / ttyd 这类包固件流本身就编（固件里内置），包流又会把它们作为
-          # 依赖闭包带出来重编一份；版本号相同、字节不同（libopenssl3 两分支就差 4 字节），同时发出去
-          # 只会让设备对同版本不同校验的文件做无意义重装，甚至报 checksum 不一致。
-          # 口径：以固件 artifact（in/kmods-*/kmods/）里的包为准，包流产物里的同名包一律丢弃。
-          : > /tmp/skip-fw-userland.txt
+          # 归属口径（谁编的包进仓库）：
+          #   ① 内核侧包（kmod / kernel / 吃内核配置的用户态包）：只认固件流产物（in/*/kmods/），
+          #      因为只有同一次构建才保证同一棵树、同一个 vermagic。包流出 kmod 直接判失败。
+          #   ② 用户态包：以包流产物为准（in/*/output/）。固件流顺手编出来的用户态包只有在
+          #      包流本次没有同名包时才补位 —— dockerd / docker / containerd / docker-compose
+          #      这条链按设计只在固件流编（包流里编它会把 fullconenat 这种要内核树的包拉进
+          #      编译器，直接炸），漏掉就会在仓库里留一个永远装不上的 docker。
+          #      同名两边都有时用包流那份，避免同版本两份不同字节让设备反复重装。
+          : > /tmp/skip-pkg-provided.txt
           : > /tmp/skip-kbound.txt
           layer_bad=0
-          : > /tmp/fw-provided.txt
-          for f in in/kmods-*/kmods/*.apk; do
-            [ -f "$f" ] || continue
-            basename "$f"
-          done | sort -u > /tmp/fw-provided.txt
-          : > /tmp/skip-fw-provided.txt
-          if [ -s /tmp/fw-provided.txt ]; then
-            echo ">>> 固件流已提供 $(wc -l < /tmp/fw-provided.txt) 个包，包流同名包不重复发布"
-          else
-            echo ">>> 本次没有固件 artifact（只发包流分组），不做固件优先过滤"
-          fi
           declare -A sha_of src_of dir_of
-          # 只发 kmods 时，固件 artifact 的 output/ 不进暂存：那里可能混着固件自己编的用户态包，
-          # 顺手推上去会在固件发布之外制造一批"野包"。
-          if [ "${{ inputs.groups }}" = "kmods" ]; then
-            SRC_GLOB="in/*/kmods/*.apk"
-          else
-            SRC_GLOB="in/*/output/*.apk in/*/kmods/*.apk"
-          fi
-          for f in $SRC_GLOB; do
-            [ -f "$f" ] || continue
-            b=$(basename "$f"); src=$(echo "$f" | cut -d/ -f2)
-            # 固件 artifact 以外的来源：固件流已提供的同名包直接跳过（固件那份才是准的）
-            case "$src" in
-              kmods-*) : ;;
-              *)
-                if [ -s /tmp/fw-provided.txt ] && grep -qxF "$b" /tmp/fw-provided.txt; then
-                  printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-fw-provided.txt
-                  continue
-                fi
-                ;;
-            esac
+          place() {
+            # $1=文件 $2=来源目录名；来源分 fw（固件产物）/ pkg（包流产物）
+            local f="$1" src="$2" kind="$3" b sha feat layer
+            b=$(basename "$f")
             sha=$(sha256sum "$f" | cut -d' ' -f1)
             if [ -n "${sha_of[$b]:-}" ] && [ "${sha_of[$b]}" != "$sha" ]; then
               echo "::warning::同名不同内容 $b：${src_of[$b]} -> $src（按 plan 顺序后到覆盖）"
@@ -410,36 +461,42 @@ jobs:
             sha_of[$b]="$sha"; src_of[$b]="$src"
             feat=$(feature_of "$f")
             [ "$feat" = "common" ] || dir_of[$b]="$feat"
-            # 归属硬规则（固件流与包流的分工，写死不靠自觉）：
-            #   内核侧包（kmod/kernel/吃内核配置的包）只允许来自固件流产物 —— 只有同一次构建
-            #   才保证同一棵树、同一个 vermagic；来自包流直接判失败。
-            #   固件流产物里的用户态包不进共享层 —— 用户态包归包流，固件流只编它内置所需。
             layer=stage
             if is_kernel_layer "$b"; then layer=stage-k; fi
-            case "$src" in
-              kmods-*)
-                if [ "$layer" = "stage" ]; then
-                  printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-fw-userland.txt
-                  continue
-                fi
-                ;;
-              *)
-                if [ "$layer" = "stage-k" ]; then
-                  case "$b" in
-                    kmod-*|kernel-*)
-                      echo "::error::$b 是内核模块，却来自包流 $src；kmod 只能由固件流编"
-                      layer_bad=1 ;;
-                    *)
-                      # 吃内核配置的用户态包（iptables 家族、usbip）：固件流已产出并落在内核层，
-                      # 包流这份版本签不进内核层，直接跳过，不并发布、也不判失败
-                      printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-kbound.txt ;;
-                  esac
-                  continue
-                fi
-                ;;
-            esac
+            if [ "$kind" = "fw" ] && [ "$layer" = "stage" ] && [ -n "${pkgset[$b]:-}" ]; then
+              # 包流这次也出了同名用户态包：用包流那份
+              printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-pkg-provided.txt
+              unset "sha_of[$b]" "src_of[$b]" "dir_of[$b]"
+              return 0
+            fi
+            if [ "$kind" = "pkg" ] && [ "$layer" = "stage-k" ]; then
+              case "$b" in
+                kmod-*|kernel-*)
+                  echo "::error::$b 是内核模块，却来自包流 $src；kmod 只能由固件流编"
+                  layer_bad=1 ;;
+                *)
+                  printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-kbound.txt ;;
+              esac
+              unset "sha_of[$b]" "src_of[$b]" "dir_of[$b]"
+              return 0
+            fi
             mkdir -p "$layer/$feat"
             cp -f "$f" "$layer/$feat/"
+          }
+          # 第一遍：包流产物（用户态，包流为准）
+          if [ "${{ inputs.groups }}" != "kmods" ]; then
+            for f in in/*/output/*.apk; do
+              [ -f "$f" ] || continue
+              place "$f" "$(echo "$f" | cut -d/ -f2)" pkg
+            done
+          fi
+          # 第一遍结束后把包流产出的包名固定下来，第二遍判断"固件这份要不要补位"
+          declare -A pkgset=()
+          for b in "${!sha_of[@]}"; do pkgset[$b]=1; done
+          # 第二遍：固件产物（内核层全收；用户态只在包流没出时补位）
+          for f in in/*/kmods/*.apk; do
+            [ -f "$f" ] || continue
+            place "$f" "$(echo "$f" | cut -d/ -f2)" fw
           done
 
           # 反查校验（防止归类表读不到/规则写错导致"全都进 common"）：
@@ -472,17 +529,13 @@ jobs:
             fail=1
           fi
           if [ "$layer_bad" = "1" ]; then fail=1; fi
-          if [ -s /tmp/skip-fw-userland.txt ]; then
-            echo ">>> 固件产物里的用户态包（归包流，本次跳过）$(wc -l < /tmp/skip-fw-userland.txt) 个："
-            sed 's/^/    /' /tmp/skip-fw-userland.txt
+          if [ -s /tmp/skip-pkg-provided.txt ]; then
+            echo ">>> 固件产物里的用户态包（包流本次也产出了同名包，采用包流那份）$(wc -l < /tmp/skip-pkg-provided.txt) 个："
+            sed 's/^/    /' /tmp/skip-pkg-provided.txt
           fi
           if [ -s /tmp/skip-kbound.txt ]; then
             echo ">>> 依赖内核配置的用户态包（固件流产出版为准，包流这份丢弃）$(wc -l < /tmp/skip-kbound.txt) 个："
             sed 's/^/    /' /tmp/skip-kbound.txt
-          fi
-          if [ -s /tmp/skip-fw-provided.txt ]; then
-            echo ">>> 固件流已提供、包流跳过 $(wc -l < /tmp/skip-fw-provided.txt) 个："
-            sed 's/^/    /' /tmp/skip-fw-provided.txt
           fi
           for root in stage stage-k; do
             echo ">>> 分组结果（$root）：$(for d in "$root"/*/; do [ -d "$d" ] && echo -n "$(basename "$d")=$(ls -1 "$d"*.apk 2>/dev/null | wc -l) "; done)"
