@@ -52,6 +52,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write  # 供 fw-build 结束时派发 fw-publish
 
 jobs:
   # ---------------------------------------------------------------------------
