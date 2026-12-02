@@ -523,12 +523,20 @@ jobs:
 
 
           def first_segment(path):
-              """apk v3：文件头 4 字节魔数，紧跟第一段（控制段）的原始 deflate 流。"""
+              """apk v3：前 3 字节是 "ADB" 魔数，其后是控制段的原始 deflate 流（头部 1~2 字节后开始）。"""
               with open(path, 'rb') as f:
-                  if f.read(4) != b'ADBM':
-                      return b''
-                  d = zlib.decompressobj(-15)
-                  return d.decompress(f.read())
+                  raw = f.read()
+              if raw[:3] != b'ADB':
+                  return b''
+              for off in (4, 3, 5, 6, 8):
+                  try:
+                      d = zlib.decompressobj(-15)
+                      out = d.decompress(raw[off:])
+                      if out:
+                          return out
+                  except Exception:
+                      continue
+              return b''
 
 
           def parse_name(path):
@@ -582,23 +590,6 @@ jobs:
                           continue
                       os.remove(os.path.join(d, f))
                       print('    删同名旧版 %s（包名 %s，本次 %s）' % (f, name, new[0]))
-              # 同内容不同名：改过包名/版本串两套都在的情况，只留本次这一份（内容逐字节相同才是同一份）
-              import hashlib
-              remain = sorted(f for f in os.listdir(d) if f.endswith('.apk'))
-              h = {}
-              for f in remain:
-                  with open(os.path.join(d, f), 'rb') as fh:
-                      h.setdefault(hashlib.sha256(fh.read()).hexdigest(), []).append(f)
-              for digest, fs in h.items():
-                  if len(fs) < 2:
-                      continue
-                  new = [f for f in fs if f in keep]
-                  if len(new) != 1:
-                      continue
-                  for f in fs:
-                      if f != new[0]:
-                          os.remove(os.path.join(d, f))
-                          print('    删同内容异名 %s（内容与 %s 完全相同）' % (f, new[0]))
               for f in unknown:
                   print('    ::warning:: 认不出包名，保留 %s' % f)
 
