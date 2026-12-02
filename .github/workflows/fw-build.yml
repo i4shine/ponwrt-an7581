@@ -688,113 +688,100 @@ jobs:
           # 不清掉的话镜像里 /etc/apk/keys/public-key.pem 还是旧 key。
           TARGET_DEVS="${{ inputs.device_list }}"
           n_dev=$(echo "$TARGET_DEVS" | wc -w)
-          # 源地址按【本次内核版本 + 能力】分目录：apk 的兼容键是 arch+libc+vermagic，
-          # 与机型无关，所以主目录按 kver 分、能力再分子目录（common / usb / wifi / bt…）。
-          # 机型 -> 能力 的映射只来一份：configs/devices/<board>.config 的 DEVICE_CAPS。
+          # 源地址分两层：
+          #   内核层 ponwrt-k<内核版本>-<内核配置指纹前8位>/<能力>/  —— kmod、kernel、依赖内核配置的包
+          #   共享层 ponwrt-k<内核版本>/<能力>/                     —— 与内核无关的用户态包
+          # 指纹要到内核 Configure 之后才产生，构建期写死会让 base-files 随指纹重编；
+          # 所以镜像里只放两层前缀（内核层留 %s 占位），首次启动按已安装 kernel 包的版本推出指纹再拼路径。
           pv=$(awk -F':=' '/^KERNEL_PATCHVER/ {print $2; exit}' target/linux/airoha/Makefile | tr -d '[:space:]')
           suf=$(awk -v p="$pv" '$1=="LINUX_VERSION-"p {gsub(/ /,"",$3); print $3; exit}' "target/linux/generic/kernel-$pv")
           KVER="${pv}${suf}"
           [ -n "$KVER" ] || { echo "::error::算不出内核版本（KERNEL_PATCHVER=$pv）"; exit 1; }
           echo ">>> 预计算内核版本 KVER=$KVER"
           echo "KVER=$KVER" >> "$GITHUB_ENV"
-          RAW="https://raw.githubusercontent.com/ufo1cn/ponwrt-apk-repo/${{ inputs.apk_repo_branch }}/aarch64_cortex-a53/ponwrt-k${KVER}"
-          # 国内只读镜像（Gitee）：本仓不带自动同步工作流，需外部手工把分支快照推到 Gitee，
-          # 内容与 GitHub 分支一致、同一把私钥签名。用仓库变量 APK_GITEE_BASE 配置，
-          # 形如 https://gitee.com/ufo1cn/ponwrt-apk-repo/raw（留空 = 不加镜像源）。
+          PREFIX="https://raw.githubusercontent.com/ufo1cn/ponwrt-apk-repo/${{ inputs.apk_repo_branch }}/aarch64_cortex-a53"
+          RAW="$PREFIX/ponwrt-k${KVER}"
+          RAW_KMOD="$PREFIX/ponwrt-k${KVER}-%s"
           MIRROR=""
+          MIRROR_KMOD=""
           if [ -n "${{ vars.APK_GITEE_BASE }}" ]; then
             MIRROR="${{ vars.APK_GITEE_BASE }}/${{ inputs.apk_repo_branch }}/aarch64_cortex-a53/ponwrt-k${KVER}"
+            MIRROR_KMOD="${{ vars.APK_GITEE_BASE }}/${{ inputs.apk_repo_branch }}/aarch64_cortex-a53/ponwrt-k${KVER}-%s"
           fi
-          echo ">>> 主源 $RAW"
+          echo ">>> 共享层 $RAW"
+          echo ">>> 内核层 $RAW_KMOD"
           if [ -n "$MIRROR" ]; then echo ">>> 国内镜像 $MIRROR"; fi
+
           caps_of() { awk -v d="$1" '$1==d { $1=""; sub(/^[ \t]+/,""); print; exit }' /tmp/dev-caps.tsv; }
-          mkdir -p package/base-files/files/etc/apk/repositories.d
-          if [ "$n_dev" -gt 1 ]; then
-            # 一次构建多机型：rootfs 是共用的，不能把某一台的能力源写死进所有镜像。
-            # 把「机型 -> 能力」表和源前缀装进镜像，首次启动按本机 board_name 生成列表。
-            : > package/base-files/files/etc/ponwrt-device-caps.txt
-            for dev in $TARGET_DEVS; do
-              printf '%s %s\n' "$dev" "$(caps_of "$dev")" >> package/base-files/files/etc/ponwrt-device-caps.txt
-            done
-            printf '%s\n' "$RAW" > package/base-files/files/etc/ponwrt-repo-base.txt
-            if [ -n "$MIRROR" ]; then
-              printf '%s\n' "$MIRROR" > package/base-files/files/etc/ponwrt-repo-mirror.txt
-              echo ">>> 多机型：另带国内镜像前缀 /etc/ponwrt-repo-mirror.txt"
-            fi
-            cat > package/base-files/files/etc/uci-defaults/96-ponwrt-apk-repos <<'SH'
+          mkdir -p package/base-files/files/etc/apk/repositories.d package/base-files/files/etc/uci-defaults
+          # 机型 -> 能力 表：单机型也写，app 与首次启动脚本都靠它
+          : > package/base-files/files/etc/ponwrt-device-caps.txt
+          for dev in $TARGET_DEVS; do
+            printf '%s %s\n' "$dev" "$(caps_of "$dev")" >> package/base-files/files/etc/ponwrt-device-caps.txt
+          done
+          echo ">>> 机型能力表：" && cat package/base-files/files/etc/ponwrt-device-caps.txt
+          # 两层前缀：共享层直接可用；内核层留 %s，由设备侧按本机内核指纹填
+          printf '%s\n' "$RAW" > package/base-files/files/etc/ponwrt-repo-base.txt
+          printf '%s\n' "$RAW_KMOD" > package/base-files/files/etc/ponwrt-repo-kmod.txt
+          if [ -n "$MIRROR" ]; then
+            printf '%s\n' "$MIRROR" > package/base-files/files/etc/ponwrt-repo-mirror.txt
+            printf '%s\n' "$MIRROR_KMOD" > package/base-files/files/etc/ponwrt-repo-kmod-mirror.txt
+          fi
+          cat > package/base-files/files/etc/uci-defaults/96-ponwrt-apk-repos <<'SH'
           #!/bin/sh
-          # 首次启动：按本机 board_name 查机型能力，生成 apk 源列表。
-          # 主源前缀在 /etc/ponwrt-repo-base.txt（GitHub）；国内只读镜像前缀（可选）在
-          # /etc/ponwrt-repo-mirror.txt（Gitee），两者内容一致、同一把私钥签名。
-          # board_name 是 OpenWrt 的 "厂商,机型" 形式（fiberhome,hg5585f-ct），
-          # 能力表用的是 Device 名（fiberhome_hg5585f-ct），这里统一成下划线。
+          # 首次启动生成 apk 源列表：内核层在前、共享层在后。
+          #   内核层 ponwrt-k<ver>-<指纹8位>：kmod 与 kernel 强绑定，跨内核装不上，所以单独一层、按版本成对保存
+          #   共享层 ponwrt-k<ver>：应用/lib/固件等与内核无关的包，跨内核沿用
           board=$(cat /tmp/sysinfo/board_name 2>/dev/null | tr ',' '_')
-          base=$(cat /etc/ponwrt-repo-base.txt 2>/dev/null)
-          mirror=$(cat /etc/ponwrt-repo-mirror.txt 2>/dev/null)
-          [ -n "$base" ] || [ -n "$mirror" ] || exit 0
           [ -n "$board" ] || board=unknown
           caps=$(awk -v b="$board" '$1==b { $1=""; sub(/^[ \t]+/,""); print; exit }' /etc/ponwrt-device-caps.txt 2>/dev/null)
-          # SFP 变体的 board_name 多一个 -usb-sfp 后缀，回落到基础机型
           if [ -z "$caps" ]; then
+            # SFP 变体的 board_name 多一个 -usb-sfp 后缀，回落到基础机型
             caps=$(awk -v b="${board%-usb-sfp}" '$1==b { $1=""; sub(/^[ \t]+/,""); print; exit }' /etc/ponwrt-device-caps.txt 2>/dev/null)
           fi
+          base=$(cat /etc/ponwrt-repo-base.txt 2>/dev/null)
+          tpl=$(cat /etc/ponwrt-repo-kmod.txt 2>/dev/null)
+          mirror=$(cat /etc/ponwrt-repo-mirror.txt 2>/dev/null)
+          mtpl=$(cat /etc/ponwrt-repo-kmod-mirror.txt 2>/dev/null)
+          # 本机内核配置指纹：已安装 kernel 包版本形如 6.18.60~<32位md5>-r1，取前 8 位
+          kv=$(awk '/^P:kernel$/{f=1;next} /^$/{f=0} f && /^V:/{print substr($0,3); exit}' /lib/apk/db/installed 2>/dev/null)
+          hash=$(printf '%s' "$kv" | sed -n 's/.*~\([0-9a-f]\{8\}\).*/\1/p')
+          kmod=""
+          kmodm=""
+          if [ -n "$hash" ] && [ -n "$tpl" ]; then kmod=$(printf "$tpl" "$hash"); fi
+          if [ -n "$hash" ] && [ -n "$mtpl" ]; then kmodm=$(printf "$mtpl" "$hash"); fi
+          [ -n "$base" ] || [ -n "$kmod" ] || exit 0
           d=/etc/apk/repositories.d
           mkdir -p "$d"
           {
-            echo "# PonWrt 在线源（按机型能力生成：$board）"
+            echo "# PonWrt 在线源（board=$board，内核指纹=${hash:-unknown}）"
+            if [ -n "$kmod" ]; then
+              echo "# 内核层：kmod / kernel 与本机内核配置成对，勿跨内核安装"
+              echo "$kmod/common/packages.adb"
+              for c in $caps; do echo "$kmod/$c/packages.adb"; done
+            fi
             if [ -n "$base" ]; then
+              echo "# 共享层：与内核无关的用户态包"
               echo "$base/common/packages.adb"
               for c in $caps; do echo "$base/$c/packages.adb"; done
             fi
+            if [ -n "$kmodm" ] || [ -n "$mirror" ]; then
+              echo "# 国内镜像（Gitee 只读快照，与上面同内容同签名）"
+            fi
+            if [ -n "$kmodm" ]; then
+              echo "$kmodm/common/packages.adb"
+              for c in $caps; do echo "$kmodm/$c/packages.adb"; done
+            fi
             if [ -n "$mirror" ]; then
-              echo "# 国内镜像源（Gitee 只读快照，与上面同内容同签名）"
               echo "$mirror/common/packages.adb"
               for c in $caps; do echo "$mirror/$c/packages.adb"; done
             fi
           } > "$d/90-ponwrt-apk-repo.list"
-          echo "ponwrt: apk 源已按机型生成（$board -> ${caps:-common only}${mirror:+，含国内镜像}）"
+          echo "ponwrt: apk 源已生成（$board，caps=${caps:-common}，内核层=${kmod:-无}）"
           exit 0
           SH
-            chmod +x package/base-files/files/etc/uci-defaults/96-ponwrt-apk-repos
-            echo ">>> 多机型：源列表改为首次启动按机型能力生成"
-            cat package/base-files/files/etc/ponwrt-device-caps.txt
-          else
-            # 单机型也带能力表：应用侧按 board_name 查能力来展示，不能只在多机型时有
-            : > package/base-files/files/etc/ponwrt-device-caps.txt
-            for dev in $TARGET_DEVS; do
-              printf '%s %s\n' "$dev" "$(caps_of "$dev")" >> package/base-files/files/etc/ponwrt-device-caps.txt
-            done
-            cat package/base-files/files/etc/ponwrt-device-caps.txt
-            caps=""
-            for c in $(caps_of "$TARGET_DEVS"); do
-              case " $caps " in *" $c "*) ;; *) caps="$caps $c" ;; esac
-            done
-            echo ">>> 目标机型 $TARGET_DEVS 能力：${caps:-（仅 common）}"
-            lines=()
-            if curl -fsI --max-time 25 "$RAW/common/packages.adb" >/dev/null 2>&1; then
-              lines+=("# PonWrt 在线源（内核 $KVER / 通用包；与固件同一把私钥签名）" "$RAW/common/packages.adb")
-              for c in $caps; do
-                if curl -fsI --max-time 25 "$RAW/$c/packages.adb" >/dev/null 2>&1; then
-                  lines+=("# PonWrt 在线源（内核 $KVER / 能力 $c）" "$RAW/$c/packages.adb")
-                else
-                  echo "::warning::仓库还没有 ponwrt-k${KVER}/$c 索引，本次跳过该能力源"
-                fi
-              done
-            else
-              echo "::warning::仓库还没有 ponwrt-k${KVER}/common 索引，回退旧目录（用户态包与内核无关，可继续用）"
-              lines+=("# PonWrt 在线源（旧目录，未按内核版本分；kmod 不要从这里装）" "https://raw.githubusercontent.com/ufo1cn/ponwrt-apk-repo/${{ inputs.apk_repo_branch }}/aarch64_cortex-a53/ponwrt/packages.adb")
-            fi
-            if [ -n "$MIRROR" ]; then
-              if curl -fsI --max-time 25 "$MIRROR/common/packages.adb" >/dev/null 2>&1; then
-                lines+=("# 国内镜像源（Gitee 只读快照，与上面同内容同签名）" "$MIRROR/common/packages.adb")
-                for c in $caps; do lines+=("$MIRROR/$c/packages.adb"); done
-              else
-                echo "::warning::Gitee 镜像还没有 ponwrt-k${KVER} 主索引，本次不写入镜像源"
-              fi
-            fi
-            printf '%s\n' "${lines[@]}" > package/base-files/files/etc/apk/repositories.d/90-ponwrt-apk-repo.list
-            cat package/base-files/files/etc/apk/repositories.d/90-ponwrt-apk-repo.list
-          fi
+          chmod +x package/base-files/files/etc/uci-defaults/96-ponwrt-apk-repos
+          echo ">>> 源列表改为首次启动生成（内核层 + 共享层）"
 
           rm -rf build_dir/target-*/base-files* || true
           find build_dir/target-* -maxdepth 3 -name '*base-files*' -path '*stamp*' -exec rm -rf {} + 2>/dev/null || true
@@ -999,6 +986,57 @@ jobs:
           else
             echo ">>> 代理 / VPN 相关 kmod 全部可用（apk 或镜像内置）"
           fi
+
+      - name: 校验 apk 的内核依赖声明
+        run: |
+          set -uo pipefail
+          # 分层发布的前提：内核侧的包必须在 apk 元数据里声明 kernel=<内核版本>~<指纹>-r1，
+          # 否则设备换内核后会照装不误、装完起不来。这里用机械判据卡死：
+          #   ① 包名 kmod-* / kernel-* → 必须声明 kernel 依赖（kernel 包自身除外）
+          #   ② 其他包 → 不允许声明 kernel 依赖（防止随手 +kernel 把用户态包拖进内核换代）
+          # 依赖在 apk 控制段里是"长度前缀字符串"，kernel 这个 token 编码为 \x06kernel，直接找字节。
+          python3 - <<'PY'
+          import os, re, sys, zlib
+          root = 'kmods'
+          expect_dep = re.compile(r'^(?:kmod-|kernel-)')
+          bad = []
+          n_k = n_u = 0
+          for fn in sorted(os.listdir(root)):
+              if not fn.endswith('.apk'):
+                  continue
+              pkg = re.sub(r'-\d[0-9A-Za-z.+_~]*(?:-r\d+)?\.apk$', '', fn)
+              raw = open(os.path.join(root, fn), 'rb').read()
+              blobs = []
+              rest = raw[4:]
+              for _ in range(4):
+                  if len(rest) < 4:
+                      break
+                  d = zlib.decompressobj(-15)
+                  try:
+                      blobs.append(d.decompress(rest))
+                  except Exception:
+                      break
+                  rest = d.unused_data
+                  if not rest:
+                      break
+              has_kernel_dep = any(b'\x06kernel' in b for b in blobs)
+              if pkg == 'kernel':
+                  continue
+              if expect_dep.match(pkg):
+                  n_k += 1
+                  if not has_kernel_dep:
+                      bad.append('%s 是内核侧包，但 apk 依赖里没有 kernel=' % fn)
+              else:
+                  n_u += 1
+                  if has_kernel_dep:
+                      bad.append('%s 是用户态包，却声明了 kernel= 依赖' % fn)
+          print('>>> 内核侧包 %d 个、用户态包 %d 个' % (n_k, n_u))
+          for b in bad:
+              print('::error::' + b)
+          if bad:
+              sys.exit(1)
+          print('>>> 内核依赖声明全部一致')
+          PY
 
       - name: 导出软仓 apk 公钥
         if: always()
@@ -1247,7 +1285,13 @@ jobs:
             echo "config_6_18_sha256=$(sha256sum target/linux/airoha/an7581/config-6.18 | awk '{print $1}')"
             echo "kernel_config_hash=${khash:-unknown}"
             echo "apk_pubkey_sha256=${pub:-none}"
+            # 在线源两层：共享层人人相同；内核层带内核配置指纹前 8 位（与本机 kernel 包版本一致）
             echo "apk_repo_dir=ponwrt-k${KVER}"
+            if [ -n "${khash:-}" ] && [ "$khash" != "unknown" ]; then
+              echo "apk_repo_kernel_dir=ponwrt-k${KVER}-$(printf '%s' "$khash" | cut -c1-8)"
+            else
+              echo "apk_repo_kernel_dir="
+            fi
             echo "run=${{ github.run_number }}"
             echo "workflow=${{ github.workflow }}"
             echo "built_at=${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
@@ -1327,29 +1371,24 @@ jobs:
           f2=$(ls build_dir/target-*/root-*/etc/ponwrt-apk-repo.conf 2>/dev/null | head -n1 || true)
           [ -n "$f2" ] || { echo "::error::镜像内缺 /etc/ponwrt-apk-repo.conf"; exit 1; }
           grep -q 'ufo1cn/ponwrt-apk-repo' "$f2" || { echo "::error::仓库地址内容不对"; exit 1; }
-          # 源列表：单机型是构建期写死的静态文件；多机型改成首次启动脚本生成，
-          # 这里按 N_DEV 分别核对（两者都必须能证明“源地址会被启用”）。
-          if [ "${N_DEV:-1}" -gt 1 ]; then
-            s3=$(ls build_dir/target-*/root-*/etc/uci-defaults/96-ponwrt-apk-repos 2>/dev/null | head -n1 || true)
-            [ -n "$s3" ] || { echo "::error::镜像内缺 /etc/uci-defaults/96-ponwrt-apk-repos（多机型靠它按机型生成源列表）"; exit 1; }
-            [ -x "$s3" ] || { echo "::error::96-ponwrt-apk-repos 不是可执行"; exit 1; }
-            t3=$(ls build_dir/target-*/root-*/etc/ponwrt-device-caps.txt 2>/dev/null | head -n1 || true)
-            [ -n "$t3" ] || { echo "::error::镜像内缺 /etc/ponwrt-device-caps.txt"; exit 1; }
-            grep -q 'ponwrt-k' build_dir/target-*/root-*/etc/ponwrt-repo-base.txt 2>/dev/null \
-              || { echo "::error::/etc/ponwrt-repo-base.txt 里没有仓库前缀"; exit 1; }
-            m3=$(ls build_dir/target-*/root-*/etc/ponwrt-repo-mirror.txt 2>/dev/null | head -n1 || true)
-            if [ -n "$m3" ]; then
-              grep -q 'ponwrt-k' "$m3" || { echo "::error::/etc/ponwrt-repo-mirror.txt 里没有仓库前缀"; exit 1; }
-              echo ">>> 多机型：另带国内镜像前缀（$m3）"
-            fi
-            echo ">>> 多机型源列表：首次启动脚本 + 机型能力表 + 源前缀都在"
-          else
-            f3=$(ls build_dir/target-*/root-*/etc/apk/repositories.d/90-ponwrt-apk-repo.list 2>/dev/null | head -n1 || true)
-            [ -n "$f3" ] || { echo "::error::镜像内缺 90-ponwrt-apk-repo.list"; exit 1; }
-            grep -q '^https://raw.githubusercontent.com/ufo1cn/ponwrt-apk-repo' "$f3" \
-              || { echo "::error::repositories.d 里的源地址没启用"; exit 1; }
-            echo ">>> repositories.d 地址条目也在"
+          # 源列表：两层前缀 + 首次启动脚本（镜像内不再写死静态列表）
+          t3=$(ls build_dir/target-*/root-*/etc/ponwrt-device-caps.txt 2>/dev/null | head -n1 || true)
+          [ -n "$t3" ] || { echo "::error::镜像内缺 /etc/ponwrt-device-caps.txt"; exit 1; }
+          grep -q 'ponwrt-k' build_dir/target-*/root-*/etc/ponwrt-repo-base.txt 2>/dev/null \
+            || { echo "::error::/etc/ponwrt-repo-base.txt 里没有共享层前缀"; exit 1; }
+          k3=$(ls build_dir/target-*/root-*/etc/ponwrt-repo-kmod.txt 2>/dev/null | head -n1 || true)
+          [ -n "$k3" ] || { echo "::error::镜像内缺 /etc/ponwrt-repo-kmod.txt"; exit 1; }
+          grep -q '%s' "$k3" || { echo "::error::/etc/ponwrt-repo-kmod.txt 里没有指纹占位"; exit 1; }
+          s3=$(ls build_dir/target-*/root-*/etc/uci-defaults/96-ponwrt-apk-repos 2>/dev/null | head -n1 || true)
+          [ -n "$s3" ] || { echo "::error::镜像内缺 /etc/uci-defaults/96-ponwrt-apk-repos"; exit 1; }
+          [ -x "$s3" ] || { echo "::error::96-ponwrt-apk-repos 不是可执行"; exit 1; }
+          grep -q 'repositories.d' "$s3" || { echo "::error::启动脚本不会写 repositories.d"; exit 1; }
+          m3=$(ls build_dir/target-*/root-*/etc/ponwrt-repo-mirror.txt 2>/dev/null | head -n1 || true)
+          if [ -n "$m3" ]; then
+            grep -q 'ponwrt-k' "$m3" || { echo "::error::/etc/ponwrt-repo-mirror.txt 里没有仓库前缀"; exit 1; }
+            echo ">>> 另带国内镜像前缀（$m3）"
           fi
+          echo ">>> 两层源前缀 + 首次启动脚本 + 机型能力表都在"
           f4=$(ls build_dir/target-*/root-*/etc/config/ponwrt_update 2>/dev/null | head -n1 || true)
           [ -n "$f4" ] || { echo "::error::镜像内缺 /etc/config/ponwrt_update"; exit 1; }
           grep -q "ponwrt-apk-repo/${{ inputs.apk_repo_branch }}/meta/fw" "$f4" \
@@ -1634,3 +1673,29 @@ jobs:
             sleep 30
           done
           echo "::warning::派发 fw-publish 连续失败，请手工补：gh workflow run fw-publish.yml -f devices=all -f source_run=${{ github.run_id }} -f idx_branch=$idx"
+
+      - name: 派发内核层 apk 发布（kmods，与本次固件成对）
+        # kmod / kernel / 依赖内核配置的包，只能来自同一次固件构建（同一棵树、同一个魔数）。
+        # 编完自动推一次：pkg-publish 取本次 run 的 kmods 产物，签好名落到
+        # aarch64_cortex-a53/ponwrt-k<内核版本>-<内核配置指纹8位>/ 下。
+        # 失败不判构建失败：包可以后补，固件本身已经发出来了。
+        if: ${{ inputs.upload_release }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          idx=repo
+          [ "${{ inputs.apk_repo_branch }}" = "repo-wed" ] && idx=repo-wed
+          for attempt in 1 2 3; do
+            if gh workflow run pkg-publish.yml -R "$GITHUB_REPOSITORY" \
+                 -f device=both -f groups=kmods \
+                 -f source_runs="kmods=${{ github.run_id }}" \
+                 -f idx_branch="$idx" -f dry_run=false; then
+              echo ">>> 已派发 pkg-publish（groups=kmods，源 run ${{ github.run_id }}，索引分支 $idx）"
+              exit 0
+            fi
+            echo "::warning::派发 pkg-publish 失败（第 $attempt 次），30 秒后重试"
+            sleep 30
+          done
+          echo "::warning::派发包发布连续失败，请手工补：gh workflow run pkg-publish.yml -f device=both -f groups=kmods -f source_runs=kmods=${{ github.run_id }} -f idx_branch=$idx"
