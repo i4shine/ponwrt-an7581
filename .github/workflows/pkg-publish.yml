@@ -442,6 +442,7 @@ jobs:
           fi
           rm -rf stage stage-k && mkdir -p stage stage-k
           : > /tmp/dup-same-name.txt
+          : > /tmp/dedup-dropped.txt
           # 归属口径（谁编的包进仓库）：
           #   ① 内核侧包（kmod / kernel / 吃内核配置的用户态包）：只认固件流产物（in/*/kmods/），
           #      因为只有同一次构建才保证同一棵树、同一个 vermagic。包流出 kmod 直接判失败。
@@ -495,6 +496,7 @@ jobs:
             if [ -n "$oldf" ] && [ "$oldf" != "$b" ]; then
               echo ">>> 同名旧版让位：$oldf -> $b（包 $pname，$layer/$feat）"
               rm -f "$layer/$feat/$oldf"
+              printf '%s\n' "$oldf" >> /tmp/dedup-dropped.txt
             fi
             file_of[$key]="$b"
             cp -f "$f" "$layer/$feat/"
@@ -544,9 +546,12 @@ jobs:
           # 少了就是 cp 失败/被静默跳过，不能发一个缺包的索引出去。
           find stage stage-k -name '*.apk' -printf '%f\n' 2>/dev/null | sort -u > /tmp/staged.txt
           for b in "${!sha_of[@]}"; do
-            grep -qxF "$b" /tmp/staged.txt || { echo "::error::$b 没有落到暂存目录（cp 失败或被跳过）"; fail=1; }
+            # 被同名旧版让位淘汰的文件在 stage 里本来就不该有，不算缺失
+            if ! grep -qxF "$b" /tmp/staged.txt && ! grep -qxF "$b" /tmp/dedup-dropped.txt; then
+              echo "::error::$b 没有落到暂存目录（cp 失败或被跳过）"; fail=1
+            fi
           done
-          echo ">>> 应发布 $((${#sha_of[@]})) 个，已落地 $(wc -l < /tmp/staged.txt) 个"
+          echo ">>> 应发布 $(( ${#sha_of[@]} - $(wc -l < /tmp/dedup-dropped.txt) )) 个（另有 $(wc -l < /tmp/dedup-dropped.txt) 个同名旧版被让位），已落地 $(wc -l < /tmp/staged.txt) 个"
           # 分层自检：kmod 一个都不能落进共享层
           if ls stage/*/kmod-*.apk >/dev/null 2>&1; then
             echo "::error::共享层里出现了 kmod 包：$(ls stage/*/kmod-*.apk | head -n5 | tr '\n' ' ')"
