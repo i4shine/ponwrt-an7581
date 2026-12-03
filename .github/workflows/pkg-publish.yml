@@ -453,7 +453,7 @@ jobs:
           : > /tmp/skip-pkg-provided.txt
           : > /tmp/skip-kbound.txt
           layer_bad=0
-          declare -A sha_of src_of dir_of
+          declare -A sha_of src_of dir_of file_of
           place() {
             # $1=文件 $2=来源目录名；来源分 fw（固件产物）/ pkg（包流产物）
             local f="$1" src="$2" kind="$3" b sha feat layer
@@ -468,7 +468,7 @@ jobs:
             [ "$feat" = "common" ] || dir_of[$b]="$feat"
             layer=stage
             if is_kernel_layer "$b"; then layer=stage-k; fi
-            if [ "$kind" = "fw" ] && [ "$layer" = "stage" ] && [ -n "${pkgset[$b]:-}" ]; then
+            if [ "$kind" = "fw" ] && [ "$layer" = "stage" ] && [ -n "${pkgset[$(pkg_of "$b")]:-}" ]; then
               # 包流这次也出了同名用户态包：用包流那份
               printf '%s\t%s\n' "$b" "$src" >> /tmp/skip-pkg-provided.txt
               unset "sha_of[$b]" "src_of[$b]" "dir_of[$b]"
@@ -486,6 +486,17 @@ jobs:
               return 0
             fi
             mkdir -p "$layer/$feat"
+            # 同一个包名在同一个层/能力目录下只能留一份：版本不同文件名就不同
+            # （libyaml-0.2.5-r1 与 -r2 就是这么并存的），只按文件名去重会让两个版本一起落地。
+            local pname key oldf
+            pname=$(pkg_of "$b")
+            key="$layer/$feat/$pname"
+            oldf="${file_of[$key]:-}"
+            if [ -n "$oldf" ] && [ "$oldf" != "$b" ]; then
+              echo ">>> 同名旧版让位：$oldf -> $b（包 $pname，$layer/$feat）"
+              rm -f "$layer/$feat/$oldf"
+            fi
+            file_of[$key]="$b"
             cp -f "$f" "$layer/$feat/"
           }
           # 第一遍：包流产物（用户态，包流为准）
@@ -497,7 +508,7 @@ jobs:
           fi
           # 第一遍结束后把包流产出的包名固定下来，第二遍判断"固件这份要不要补位"
           declare -A pkgset=()
-          for b in "${!sha_of[@]}"; do pkgset[$b]=1; done
+          for b in "${!sha_of[@]}"; do pkgset["$(pkg_of "$b")"]=1; done
           # 第二遍：固件产物（内核层全收；用户态只在包流没出时补位）
           for f in in/*/kmods/*.apk; do
             [ -f "$f" ] || continue
