@@ -494,6 +494,10 @@ jobs:
       - name: Strip kmod DEPENDS from target packages (kmod 只由固件编)
         run: |
           set -uo pipefail
+          # kmod 装机提示注入：与本流程的 strip 共用 scripts/pkg-strip-lib.sh 里的
+          # inject_kmod_hint；是否要注入只看映射表（映射表里没有的包不注入，装了也不会打印）。
+          . scripts/pkg-strip-lib.sh
+          KMOD_MAP=package/pon-kmod-depcheck/files/deps.map
           : > /tmp/stripped-kmods.txt
           dumped=0; touched=0
           for manifest in configs/pon-userspace-packages.txt configs/pon-extra-packages.txt; do
@@ -514,6 +518,11 @@ jobs:
                   exit 1
                 fi
                 echo ">>> 已摘除 $apk 的 Makefile 内核编译段（内核模块由固件流程编）"
+              fi
+              # 前端包（luci-app-*）自己通常不写 +kmod，依赖由后端包承担，所以不能等
+              # $hits 非空才注入；只要映射表里有这个 apk 就注入（装了才提示，映射表没写相当于跳过）。
+              if [ -f "$KMOD_MAP" ] && grep -q "^${apk}|" "$KMOD_MAP"; then
+                inject_kmod_hint "$path" "$apk"
               fi
               [ -n "$hits" ] || continue
               sed -i -E '/^[[:space:]]*#/! s/\+(kmod-[A-Za-z0-9_.+-]+|kernel|gpio-button-hotplug|appfilter|open-app-filter|oaf)//g' "$path/Makefile"
@@ -1214,8 +1223,17 @@ jobs:
           tag="pkgs-extra-${{ inputs.device }}-r${{ github.run_number }}"
           ( cd output && sha256sum *.apk > apk-sha256.txt 2>/dev/null )
           tar_out="apks-${tag}.tar.gz"
-          if ! tar -C output -czf "$tar_out" *.apk apk-sha256.txt 2>/dev/null; then
+          if ! ( cd output && tar -czf "../$tar_out" *.apk apk-sha256.txt ); then
             echo "::error::打包 apk 失败"
+            exit 1
+          fi
+          # 硬校验：tar 里必须真的含 ${#apks[@]} 个 apk。
+          # 原写法 `tar -C output -czf out *.apk` 的 glob 由 shell 在仓库根展开，配合上面的
+          # nullglob 直接变空参数消失，只剩 apk-sha256.txt 被打包，rc 仍为 0（r120 实证：
+          # 185 个包只出 12K 空壳）。改在 output 里打包，并核对数量，不再静默成功。
+          packed=$(tar tzf "$tar_out" | grep -c '\.apk$' || true)
+          if [ "${packed:-0}" != "${#apks[@]}" ]; then
+            echo "::error::打包数量不符：tar 内 ${packed:-0} 个 apk，output 里有 ${#apks[@]} 个"
             exit 1
           fi
           echo ">>> 打包 ${#apks[@]} 个 apk -> $tar_out（$(du -h "$tar_out" | cut -f1)）"

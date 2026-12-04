@@ -11,6 +11,10 @@ nfs-utils|kmod-fs-nfs kmod-fs-nfs-v4 kmod-fs-nfsd|m
 cifsmount|kmod-fs-cifs|m
 alsa-lib|kmod-sound-core|m
 appfilter|kmod-ipt-conntrack kmod-oaf|m
+# OAF 两代：apk 只装一套，后端与 kmod 必须同代配对（旧 kmod-oaf / 新 kmod-oaf-fwx 都是 =m，不进镜像）
+luci-app-appfilter|kmod-oaf|m
+appfilter-fwx|kmod-oaf-fwx|m
+luci-app-oaf|kmod-oaf-fwx|m
 ksmbd-tools|kmod-fs-ksmbd|m
 nlbwmon|kmod-nf-conntrack-netlink|y
 tailscale|kmod-tun|y
