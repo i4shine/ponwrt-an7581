@@ -18,6 +18,10 @@ set -euo pipefail
 
 . scripts/pkg-strip-lib.sh
 
+# 装机提示的判定依据：deps.map 里有这个 apk 就注入，与「本次有没有摘到 +kmod」无关。
+# 与 build-packages-extra.yml 的 strip step 用同一口径。
+KMOD_MAP=package/pon-kmod-depcheck/files/deps.map
+
 : > /tmp/kmod-hint-list
 
 # ② 清单包 Makefile 摘掉 kmod / kernel / gpio 依赖
@@ -48,14 +52,19 @@ for manifest in configs/pon-userspace-packages.txt configs/pon-extra-packages.tx
     # luci-app-appfilter 的 +appfilter 依赖，会被 make 自动拉进来编，漏剥就报
     # No rule to make target .../linux-<ver>/.config, needed by .../open-app-filter.../.built。
     strip_embedded_kernel_build "$path"
+    # kmod 装机提示：按映射表判定，不要求本次摘到 +kmod。
+    # 前端包（luci-app-appfilter / luci-app-camlive 这类）自己只写 +后端 依赖，
+    # +kmod 写在后端包里，用旧条件（hits 非空）永远够不到它们；
+    # 映射表里没有的包不注入（装了也不会打印，kmod-depcheck 无映射直接静默跳过）。
+    if [ -f "$KMOD_MAP" ] && grep -q "^${apk}|" "$KMOD_MAP"; then
+      inject_kmod_hint "$path" "$apk"
+    fi
     [ -n "$hits" ] || continue
     sed -i -E '/^[[:space:]]*#/! s/\+(kmod-[A-Za-z0-9_.+-]+|kernel|gpio-button-hotplug)//g' "$path/Makefile"
     sed -i -E '/^[[:space:]]*DEPENDS/ s/[[:space:]]+/ /g; /^[[:space:]]*DEPENDS/ s/[[:space:]]+$//' "$path/Makefile"
     touched=$((touched+1))
     printf '%s\n' "$hits" >> /tmp/stripped-kmods.txt
     echo ">>> 摘掉依赖：$apk ->$(printf ' %s' $hits)"
-    # 依赖被摘掉后 apk 里不再声明 kmod，注入 postinst 在装机时报缺
-    inject_kmod_hint "$path" "$apk"
   done < "$manifest"
 done
 sort -u /tmp/stripped-kmods.txt -o /tmp/stripped-kmods.txt
