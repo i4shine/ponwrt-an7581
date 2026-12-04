@@ -29,6 +29,9 @@ package/feeds/packages/xray-core|xray-core|required
 package/feeds/homeproxy/luci-app-homeproxy|luci-app-homeproxy|required
 
 # ---- Windows 文件共享：ksmbd（备用，与 samba4 不冲突；默认不装，迁移时再切）----
+# 第二列写的是源码目录名 ksmbd-tools；它只是 Package/*/Default 模板，没有 BuildPackage，
+# 实际产物是 ksmbd-server.apk（另有 ksmbd-hotplug / ksmbd-avahi-service）。
+# 名字映射见 scripts/pkg-name-map.sh（kconfig 符号/产物名）与 scripts/pkg-strip-lib.sh:real_pkg_name（注入 postinst 用）
 package/feeds/packages/ksmbd-tools|ksmbd-tools|required
 package/feeds/luci/luci-app-ksmbd|luci-app-ksmbd|required
 

@@ -8,6 +8,25 @@
 # 前提：在仓库根目录；/tmp 可写。
 # 注意：本文件只定义函数，不要在这里写 set -e，避免污染调用方。
 
+# 清单名/产物名 → 真实包定义名（`define Package/<name>` 里的 name）。
+# 少数清单条目为了可读性写的是源码目录名、ABI 产物名或 PROVIDES 虚拟名：
+#   ksmbd-tools → ksmbd-server（ksmbd-tools 只是 Default 模板，没有 BuildPackage）
+#   libncursesw → libncurses（PROVIDES 虚拟名，无独立包）
+#   libnl-core200 / libnl-genl200 → libnl-core / libnl-genl（ABI 后缀只进 apk 文件名）
+#   libpcap1 → libpcap
+# 注入 postinst 必须用真实名，否则 `define Package/<清单名>/postinst` 永远不会被
+# eval（ksmbd 实证：注入名 ksmbd-tools，真实包 ksmbd-server，提示从未触发）。
+# 这里是静态表，不依赖 tmp/.config-package.in（strip 阶段 feeds 元数据可能还没生成）。
+real_pkg_name() {
+  case "$1" in
+    ksmbd-tools) echo "ksmbd-server" ;;
+    libncursesw) echo "libncurses" ;;
+    libnl-*200) echo "${1%200}" ;;
+    libpcap1) echo "libpcap" ;;
+    *) echo "$1" ;;
+  esac
+}
+
 strip_embedded_kernel_build() {
   local path="$1" mk="$1/Makefile"
   [ -f "$mk" ] || return 0
@@ -55,34 +74,35 @@ strip_embedded_kernel_build() {
 #      放在最前面无害，且一定早于 eval）。
 inject_kmod_hint() {
   local path="$1" apk="$2"
-  local mk="$path/Makefile"
+  local real mk="$path/Makefile"
+  real=$(real_pkg_name "$apk")
   [ -f "$mk" ] || return 0
   case " $(cat /tmp/kmod-hint-list 2>/dev/null | tr '\n' ' ') " in
-    *" $apk "*) return 0 ;;
+    *" $real "*) return 0 ;;
   esac
-  if grep -qE "^define Package/${apk}/postinst" "$mk"; then
-    echo "::warning::$apk 已自带 postinst，跳过 kmod 提示注入（该包装完不会打印缺失 kmod）"
+  if grep -qE "^define Package/${real}/postinst" "$mk"; then
+    echo "::warning::${real}（清单名 ${apk}）已自带 postinst，跳过 kmod 提示注入（该包装完不会打印缺失 kmod）"
     return 0
   fi
   local mode=""
-  if grep -qF "\$(eval \$(call BuildPackage,${apk}))" "$mk"; then
+  if grep -qF "\$(eval \$(call BuildPackage,${real}))" "$mk"; then
     mode="anchor"
   elif grep -qE '^[[:space:]]*include[[:space:]]' "$mk"; then
     mode="include"
   else
-    echo "::warning::$apk 既无 \$(eval \$(call BuildPackage,${apk})) 也无 include 行，跳过 kmod 提示注入"
+    echo "::warning::${real}（清单名 ${apk}）既无 \$(eval \$(call BuildPackage,${real})) 也无 include 行，跳过 kmod 提示注入"
     return 0
   fi
   {
-    printf 'define Package/%s/postinst\n' "$apk"
+    printf 'define Package/%s/postinst\n' "$real"
     printf '[ -x /usr/sbin/kmod-depcheck ] || exit 0\n'
     printf '[ -n "$${IPKG_INSTROOT}" ] && exit 0\n'
-    printf '/usr/sbin/kmod-depcheck check %s >&2 || true\n' "$apk"
+    printf '/usr/sbin/kmod-depcheck check %s >&2 || true\n' "$real"
     printf 'endef\n\n'
   } > /tmp/kmod-postinst.mk
   if [ "$mode" = "anchor" ]; then
     awk -v blk=/tmp/kmod-postinst.mk \
-        -v anchor="\$(eval \$(call BuildPackage,$apk))" '
+        -v anchor="\$(eval \$(call BuildPackage,$real))" '
       !done && index($0, anchor) {
         while ((getline l < blk) > 0) print l
         close(blk); done=1
@@ -98,10 +118,14 @@ inject_kmod_hint() {
       { print }
     ' "$mk" > "$mk.inj" && mv "$mk.inj" "$mk"
   fi
-  if grep -q "^define Package/${apk}/postinst" "$mk"; then
-    echo ">>> 已注入 kmod 依赖提示：$apk（落点 ${mode}，装机时打印缺失的 kmod，离线可用）"
+  if grep -q "^define Package/${real}/postinst" "$mk"; then
+    if [ "$real" = "$apk" ]; then
+      echo ">>> 已注入 kmod 依赖提示：${real}（落点 ${mode}，装机时打印缺失的 kmod，离线可用）"
+    else
+      echo ">>> 已注入 kmod 依赖提示：${real}（清单名 ${apk} → 真实包 ${real}，落点 ${mode}，装机时打印缺失的 kmod，离线可用）"
+    fi
   else
-    echo "::warning::$apk 注入后未见 postinst 段，注入可能失败"
+    echo "::warning::${real} 注入后未见 postinst 段，注入可能失败"
   fi
-  printf '%s\n' "$apk" >> /tmp/kmod-hint-list
+  printf '%s\n' "$real" >> /tmp/kmod-hint-list
 }

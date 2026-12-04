@@ -15,7 +15,9 @@ appfilter|kmod-ipt-conntrack kmod-oaf|m
 luci-app-appfilter|kmod-oaf|m
 appfilter-fwx|kmod-oaf-fwx|m
 luci-app-oaf|kmod-oaf-fwx|m
-ksmbd-tools|kmod-fs-ksmbd|m
+# ksmbd：清单里写的是源码目录名 ksmbd-tools，实际装出来的包是 ksmbd-server
+# （ksmbd-tools 只是 Package/*/Default 模板，没有 BuildPackage；另有 ksmbd-hotplug / ksmbd-avahi-service）
+ksmbd-server|kmod-fs-ksmbd|m
 nlbwmon|kmod-nf-conntrack-netlink|y
 tailscale|kmod-tun|y
 tc-tiny|kmod-netlink-diag kmod-sched-core|y
