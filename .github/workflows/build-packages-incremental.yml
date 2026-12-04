@@ -725,6 +725,9 @@ jobs:
           set -euo pipefail
           mkdir -p output build_log
           . scripts/pkg-name-map.sh
+          # 入批前要再剥一次内核编译段（缓存树里的 Makefile 可能没剥过），
+          # 函数本体在 pkg-strip-lib.sh；② 步的 pkg-strip-kernel.sh 也 source 同一份。
+          . scripts/pkg-strip-lib.sh
           manifest="configs/pon-userspace-packages.txt"
           [ -f "$manifest" ] || { echo "::error::缺少 $manifest"; exit 1; }
           # 诊断：luci 应用报 “No rule to make target <path>/compile” 说明扫描未登记该包，先把证据落盘
@@ -804,9 +807,10 @@ jobs:
             touch .config
           }
 
-          # strip_embedded_kernel_build 现在定义在「② 清单包 Makefile 摘掉 kmod 依赖」之前，
-          # 那里就对清单里每个 path 跑一遍（后端 open-app-filter 也必须剥，否则它作为
-          # luci-app-appfilter 的 +appfilter 依赖被 make 拉进来时仍会找内核树 .config）。
+          # strip_embedded_kernel_build 定义在 scripts/pkg-strip-lib.sh（本 step 开头已 source）：
+          # ② 步对清单里每个 path 剥一遍（后端 open-app-filter 也必须剥，否则它作为
+          # luci-app-appfilter 的 +appfilter 依赖被 make 拉进来时仍会找内核树 .config）；
+          # 这里入批前再剥一次，防缓存树里的 Makefile 是旧的。
 
           flush_batch() {
             sanitize_config
