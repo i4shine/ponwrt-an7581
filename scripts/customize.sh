@@ -207,6 +207,23 @@ echo ">>> oaf-switch 已随旧套 appfilter 发布（与新套同一份）"
 
 echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件 / 中文条目均已落地"
 
+# 8.1.2 派生新世代两包：appfilter-fwx / kmod-oaf-fwx
+#       必须在 8.2 之前执行：脚本会把 feeds/oaf 钉到固定 commit，8.2 的补丁要打在
+#       钉住后的干净树上；反过来先打补丁再 checkout 会把补丁冲掉。
+#       包流里不一定有 feeds/oaf，脚本会退回临时克隆（CI 有网络）。
+[ -f "$TOP_DIR/scripts/oaf-variants.sh" ] || { echo "::error::缺少 scripts/oaf-variants.sh"; exit 1; }
+echo "--> 派生新世代包 appfilter-fwx / kmod-oaf-fwx"
+( cd "$TOP_DIR" && PYTHON=python3 bash scripts/oaf-variants.sh ) \
+    || { echo "::error::oaf-variants.sh 派生失败"; exit 1; }
+[ -d "$TOP_DIR/package/appfilter-fwx" ] || { echo "::error::派生后缺少 package/appfilter-fwx"; exit 1; }
+[ -d "$TOP_DIR/package/kmod-oaf-fwx" ] || { echo "::error::派生后缺少 package/kmod-oaf-fwx"; exit 1; }
+grep -q 'PKG_NAME:=appfilter-fwx' "$TOP_DIR/package/appfilter-fwx/Makefile" \
+    || { echo "::error::appfilter-fwx 包名未改写"; exit 1; }
+# kmod 包名由 KernelPackage 名决定（kmod-<name>），源码 PKG_NAME 是 oaf-fwx
+grep -q 'KernelPackage/oaf-fwx' "$TOP_DIR/package/kmod-oaf-fwx/Makefile" \
+    || { echo "::error::kmod-oaf-fwx 未改写成 KernelPackage/oaf-fwx"; exit 1; }
+echo ">>> 新世代派生完成：package/appfilter-fwx、package/kmod-oaf-fwx"
+
 # 8.2 destan19 上游（fwx 世代）luci-app-oaf：卸载守卫（可逆关闭硬件卸载）
 #     上游只有单向 disable_hnat（hnat.sh 直接改写 firewall 并 commit，原值丢失），
 #     本补丁加「保存原值 / 停止时恢复」与手动开关，后端由 appfilter-fwx 包里的
