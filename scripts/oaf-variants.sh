@@ -31,7 +31,7 @@ cd "$TOP_DIR"
 
 SRC=""
 TMPDIR_OAF=""
-cleanup() { [ -n "$TMPDIR_OAF" ] && rm -rf "$TMPDIR_OAF"; }
+cleanup() { if [ -n "$TMPDIR_OAF" ]; then rm -rf "$TMPDIR_OAF"; fi; }
 trap cleanup EXIT
 
 # 优先复用 feeds/oaf（固件流会加这个 feed；包流不一定有），并把它钉到 OAF_COMMIT
