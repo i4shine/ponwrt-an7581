@@ -1,0 +1,96 @@
+#!/bin/sh
+# kmod-depcheck —— 包流剥离了 +kmod-* 依赖后，装机时补齐内核模块提示
+#
+# 背景：build-packages-incremental 为了不把内核树拉进用户态包流，会把清单包里
+#       DEPENDS 的 +kmod-* 摘掉（日志 `>>> 摘掉依赖：xxx -> kmod-yyy`）。
+#       副作用是 apk 元数据里不再声明该依赖，装应用时底层 kmod 不会自动跟上。
+#       本脚本按 deps.map 在安装后检查，缺什么、要装哪个 apk，直接说清楚。
+#
+# 用法：
+#   kmod-depcheck check            # 检查所有已安装的映射包
+#   kmod-depcheck check <pkg>...   # 只检查指定包
+#   kmod-depcheck list             # 打印映射表
+#   kmod-depcheck help
+#
+# 退出码：0 = 无缺失；1 = 有缺失（便于 postinst 判断）
+
+MAP="${KMOD_DEPCHECK_MAP:-/usr/share/kmod-depcheck/deps.map}"
+# 迁移/调试场景：默认路径不存在时，退回脚本同目录的 deps.map
+if [ ! -f "$MAP" ]; then
+	_here=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+	[ -n "$_here" ] && [ -f "$_here/deps.map" ] && MAP="$_here/deps.map"
+fi
+INSTALLED_DB="${KMOD_DEPCHECK_DB:-/lib/apk/db/installed}"
+MODDIR="${KMOD_DEPCHECK_MODDIR:-/lib/modules/$(uname -r 2>/dev/null)}"
+
+# 已安装判定：apk 数据库里的 P: 字段
+pkg_installed() {
+	[ -f "$INSTALLED_DB" ] || return 1
+	grep -qx "P:$1" "$INSTALLED_DB" 2>/dev/null
+}
+
+# kmod 是否可用：以 apk 数据库为准（=y 内置的 kmod 包同样有 P: 记录）；
+# 兜底看 modules.builtin（模块被直接编进内核时没有独立 .ko）
+kmod_ok() {
+	pkg_installed "$1" && return 0
+	[ -f "$MODDIR/modules.builtin" ] || return 1
+	grep -q "/${1#kmod-}\.ko" "$MODDIR/modules.builtin" 2>/dev/null
+}
+
+apk_for() {
+	# kmod 包对应的 apk 文件名前缀，交给用户在源里搜
+	printf '%s-*.apk' "$1"
+}
+
+do_check() {
+	[ -f "$MAP" ] || { echo "kmod-depcheck: 缺少映射表 $MAP" >&2; return 2; }
+	[ $# -gt 0 ] || set -- $(grep -v '^#' "$MAP" | cut -d'|' -f1)
+
+	rc=0
+	seen=""
+	for pkg in "$@"; do
+		case " $seen " in *" $pkg "*) continue ;; esac
+		seen="$seen $pkg"
+		line=$(grep -m1 "^${pkg}|" "$MAP" 2>/dev/null) || continue
+		# 只对已安装的包提示
+		pkg_installed "$pkg" || continue
+		kmods=$(printf '%s' "$line" | cut -d'|' -f2)
+		miss=""
+		for k in $kmods; do
+			kmod_ok "$k" || miss="$miss $k"
+		done
+		[ -z "$miss" ] && continue
+		rc=1
+		echo "=== $pkg 缺少内核模块 ==="
+		for k in $miss; do
+			echo "  - $k   （安装 $(apk_for "$k")）"
+		done
+		echo "  说明：这些 kmod 已由固件流程编出，随固件 Releases 发布；"
+		echo "        装完 kmod 后无需重启，应用 init 脚本会 insmod。"
+	done
+	[ $rc -eq 0 ] && echo "kmod-depcheck: 已安装包的内核模块依赖齐全"
+	return $rc
+}
+
+do_list() {
+	[ -f "$MAP" ] || { echo "kmod-depcheck: 缺少映射表 $MAP" >&2; return 2; }
+	printf '%-22s %-52s %s\n' "APK" "需要的 KMOD" "固件镜像"
+	grep -v '^#' "$MAP" | while IFS='|' read -r apk kmods def; do
+		[ -n "$apk" ] || continue
+		mark="未内置"
+		case "$def" in
+			y) mark="内置(=y)" ;;
+			m) mark="仅出apk(=m)" ;;
+		esac
+		printf '%-22s %-52s %s\n' "$apk" "$kmods" "$mark"
+	done
+}
+
+case "$1" in
+	check)  shift; do_check "$@" ;;
+	list)   do_list ;;
+	help|-h|--help|"")
+		sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+		;;
+	*) echo "kmod-depcheck: 未知子命令 '$1'（check | list | help）" >&2; exit 2 ;;
+esac

@@ -1,0 +1,19 @@
+# kmod-depcheck 映射表
+# 格式：apk包名|需要的 kmod（空格分隔）|固件镜像默认状态（y=内置 m=仅出apk - =未选中）
+# 来源：build-packages-incremental 日志 `>>> 摘掉依赖：...`（包流为了不碰内核树会摘掉 +kmod-*）
+# 维护：包流清单里新增带 +kmod-* 依赖的包时，这里同步加一行；第三列按 configs/*.config 实际选中状态填
+camlive|kmod-video-uvc|m
+luci-app-camlive|kmod-video-uvc|m
+luci-app-btsp|kmod-bluetooth|m
+luci-app-blueaudio|kmod-bluetooth|m
+triggerhappy|kmod-input-evdev|m
+nfs-utils|kmod-fs-nfs kmod-fs-nfs-v4 kmod-fs-nfsd|m
+cifsmount|kmod-fs-cifs|m
+alsa-lib|kmod-sound-core|m
+appfilter|kmod-ipt-conntrack kmod-oaf|m
+ksmbd-tools|kmod-fs-ksmbd|m
+nlbwmon|kmod-nf-conntrack-netlink|y
+tailscale|kmod-tun|y
+tc-tiny|kmod-netlink-diag kmod-sched-core|y
+nftables-json|kmod-nft-core|y
+honk|kmod-nf-conntrack kmod-nft-core kmod-sched-bpf kmod-sched-core kmod-veth|y
