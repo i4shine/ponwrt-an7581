@@ -1,0 +1,293 @@
+diff --git a/luasrc/controller/oaf_advanced.lua b/luasrc/controller/oaf_advanced.lua
+index d9f86ee..d014095 100644
+--- a/luasrc/controller/oaf_advanced.lua
++++ b/luasrc/controller/oaf_advanced.lua
+@@ -16,6 +16,8 @@ function index()
+ 	entry({"admin", "services", "oaf", "api", "system", "get_offload_guard"}, call("get_offload_guard"), nil).leaf = true
+ 	entry({"admin", "services", "oaf", "api", "system", "set_offload_guard"}, call("set_offload_guard"), nil).leaf = true
+ 	entry({"admin", "services", "oaf", "api", "system", "apply_offload"}, call("apply_offload"), nil).leaf = true
++	-- PonWrt: 世代切换只读提示（检查目录、给出 oaf-switch 命令，不执行安装）
++	entry({"admin", "services", "oaf", "api", "system", "get_switch_hint"}, call("get_switch_hint"), nil).leaf = true
+ end
+ 
+ local function ubus_call(api, payload)
+@@ -220,3 +222,104 @@ function apply_offload()
+ 	local rc = sys.call(OFFLOAD_BIN .. " " .. action .. " >/dev/null 2>&1")
+ 	http.write_json({code = rc == 0 and 0 or 1, message = rc == 0 and "ok" or "failed"})
+ end
++
++function get_switch_hint()
++	local http = require "luci.http"
++	local fs = require "nixio.fs"
++
++	http.prepare_content("application/json")
++
++	local function pkg_installed(name)
++		local f = io.open("/lib/apk/db/installed", "r")
++		if not f then return false end
++		local found = false
++		for line in f:lines() do
++			if line == "P:" .. name then
++				found = true
++				break
++			end
++		end
++		f:close()
++		return found
++	end
++
++	local cur
++	if pkg_installed("appfilter-fwx") then
++		cur = "fwx"
++	elseif pkg_installed("appfilter") then
++		cur = "legacy"
++	else
++		cur = "none"
++	end
++	local target = cur == "fwx" and "legacy" or "fwx"
++
++	local dir = http.formvalue("dir")
++	if not dir or dir == "" then
++		dir = target == "fwx" and "/tmp/oaf-fwx" or "/tmp/oaf-legacy"
++	end
++	-- 目录名会原样拼进给用户复制的命令，只放行不含空白与 shell 元字符的绝对路径
++	if not dir:match("^/[%w%._/%-]+$") then
++		http.write_json({code = 1, message = "invalid dir"})
++		return
++	end
++	dir = dir:gsub("/+$", "")
++	if dir == "" then dir = "/" end
++
++	local need
++	if target == "fwx" then
++		need = { "kmod-oaf-fwx", "appfilter-fwx", "luci-app-oaf" }
++	else
++		need = { "kmod-oaf", "appfilter", "luci-app-appfilter" }
++	end
++
++	-- nixio.fs.glob 是模式匹配（glob(pat, path)->bool），列目录必须用 fs.dir
++	local files = {}
++	if fs.access(dir) then
++		local ok, iter = pcall(fs.dir, dir)
++		if ok and iter then
++			for name in iter do files[#files + 1] = name end
++		end
++	end
++	local function has_apk(prefix)
++		for _, name in ipairs(files) do
++			if name:sub(1, #prefix + 1) == prefix .. "-" and name:sub(-4) == ".apk" then
++				return true
++			end
++		end
++		return false
++	end
++
++	local missing = {}
++	for _, n in ipairs(need) do
++		if not has_apk(n) then
++			missing[#missing + 1] = n
++		end
++	end
++
++	-- 目录里混进另一套的 kmod，apk add 会把两套一起装，必然打架
++	local mixed = nil
++	for _, name in ipairs(files) do
++		local rest = name:match("^kmod%-oaf%-(.+)%.apk$")
++		if rest then
++			if rest:match("^%d") then
++				if target == "fwx" then mixed = "kmod-oaf" end
++			elseif rest:match("^fwx%-%d") then
++				if target == "legacy" then mixed = "kmod-oaf-fwx" end
++			end
++		end
++	end
++
++	http.write_json({
++		code = 0,
++		data = {
++			current = cur,
++			target = target,
++			dir = dir,
++			missing = missing,
++			mixed = mixed,
++			ready = (#missing == 0 and not mixed) and true or false,
++			switch_present = fs.access("/usr/bin/oaf-switch") and true or false,
++			cmd = "oaf-switch to-" .. target .. " " .. dir
++		}
++	})
++end
+diff --git a/luasrc/view/oaf/advanced.htm b/luasrc/view/oaf/advanced.htm
+index c2fa233..665eef5 100644
+--- a/luasrc/view/oaf/advanced.htm
++++ b/luasrc/view/oaf/advanced.htm
+@@ -205,6 +205,39 @@ local has_access_control = nfs.access("/etc/config/macfilter")
+         </div>
+     </section>
+ 
++    <section class="settings-panel">
++        <button type="button" class="settings-panel-header" aria-expanded="true" aria-controls="switch-panel">
++            <span><%:Generation Switch%></span>
++            <span class="settings-chevron"></span>
++        </button>
++        <div class="settings-panel-body" id="switch-panel">
++            <div class="form-desc-inline"><%:The legacy (appfilter) and fwx suites share the same paths and cannot be installed together. Put the target apks into a directory on the device, then run the command below over SSH. This page only checks the directory and never installs anything.%></div>
++            <div class="form-row">
++                <label class="form-label"><%:Current Generation%></label>
++                <div class="settings-field"><span id="switch-gen">--</span></div>
++            </div>
++            <div class="form-row">
++                <label class="form-label" for="switch-dir"><%:APK Directory%></label>
++                <div class="settings-field">
++                    <input type="text" id="switch-dir" value="" placeholder="/tmp/oaf-legacy">
++                    <div class="form-desc-inline" id="switch-info">--</div>
++                    <div class="offload-actions">
++                        <button class="btn btn-secondary" type="button" id="switch-check"><%:Check Directory%></button>
++                    </div>
++                </div>
++            </div>
++            <div class="form-row">
++                <label class="form-label" for="switch-cmd"><%:Command%></label>
++                <div class="settings-field">
++                    <div class="data-size-field">
++                        <input type="text" id="switch-cmd" readonly="readonly">
++                        <button class="btn btn-secondary" type="button" id="switch-copy"><%:Copy%></button>
++                    </div>
++                </div>
++            </div>
++        </div>
++    </section>
++
+     <div class="settings-actions">
+         <button class="btn btn-secondary" type="button" id="settings-refresh"><%:Refresh%></button>
+         <button class="btn" type="button" id="settings-save" disabled><%:Save%></button>
+@@ -238,7 +271,16 @@ local has_access_control = nfs.access("/etc/config/macfilter")
+         offloadDisableConfirm: '<%:Disable hardware offloading so OAF can filter traffic?%>',
+         offloadRestoreConfirm: '<%:Restore the saved hardware offloading settings?%>',
+         offloadDone: '<%:Done%>',
+-        offloadFailed: '<%:Failed%>'
++        offloadFailed: '<%:Failed%>',
++        switchGenLegacy: '<%:Legacy generation (appfilter, luci-app-appfilter)%>',
++        switchGenFwx: '<%:New generation (fwx, luci-app-oaf)%>',
++        switchGenNone: '<%:No OAF suite detected%>',
++        switchNoBin: '<%:oaf-switch not found, reinstall the OAF suite first%>',
++        switchMixed: '<%:The directory also contains the other generation%>',
++        switchMissing: '<%:Missing packages%>',
++        switchReady: '<%:All apks found. Run the command below over SSH%>',
++        switchFailed: '<%:Check failed%>',
++        switchCopied: '<%:Command copied%>'
+     };
+     var api = {
+         workModeGet: '<%=url("admin/services/oaf/api/system/get_work_mode")%>',
+@@ -256,6 +298,7 @@ local has_access_control = nfs.access("/etc/config/macfilter")
+         offloadGuardGet: '<%=url("admin/services/oaf/api/system/get_offload_guard")%>',
+         offloadGuardSet: '<%=url("admin/services/oaf/api/system/set_offload_guard")%>',
+         offloadApply: '<%=url("admin/services/oaf/api/system/apply_offload")%>',
++        switchHint: '<%=url("admin/services/oaf/api/system/get_switch_hint")%>',
+         recordGet: '<%=url("admin/services/oaf/api/internet_audit/get_record_base")%>',
+         recordSet: '<%=url("admin/services/oaf/api/internet_audit/set_record_base")%>',
+         recordAction: '<%=url("admin/services/oaf/api/internet_audit/record_action")%>'
+@@ -519,7 +562,48 @@ local has_access_control = nfs.access("/etc/config/macfilter")
+     $('#clean-history').on('click', cleanHistory);
+     $('#offload-apply').on('click', function() { applyOffload('on', text.offloadDisableConfirm); });
+     $('#offload-restore').on('click', function() { applyOffload('restore', text.offloadRestoreConfirm); });
++
++    function refreshSwitchHint() {
++        var dir = $('#switch-dir').val() || '';
++        $.getJSON(api.switchHint, {dir: dir}).done(function(resp) {
++            if (!isSuccess(resp) || !resp.data) {
++                $('#switch-info').text(text.switchFailed);
++                $('#switch-cmd').val('');
++                return;
++            }
++            var d = resp.data;
++            $('#switch-dir').val(d.dir || '');
++            $('#switch-cmd').val(d.cmd || '');
++            if (d.current === 'fwx') {
++                $('#switch-gen').text(text.switchGenFwx);
++            } else if (d.current === 'legacy') {
++                $('#switch-gen').text(text.switchGenLegacy);
++            } else {
++                $('#switch-gen').text(text.switchGenNone);
++            }
++            if (!d.switch_present) {
++                $('#switch-info').text(text.switchNoBin);
++            } else if (d.mixed) {
++                $('#switch-info').text(text.switchMixed + ': ' + d.mixed);
++            } else if (d.missing && d.missing.length) {
++                $('#switch-info').text(text.switchMissing + ': ' + d.missing.join(', '));
++            } else {
++                $('#switch-info').text(text.switchReady);
++            }
++        }).fail(function() {
++            $('#switch-info').text(text.switchFailed);
++            $('#switch-cmd').val('');
++        });
++    }
++    $('#switch-check').on('click', refreshSwitchHint);
++    $('#switch-copy').on('click', function() {
++        var el = document.getElementById('switch-cmd');
++        if (!el.value) return;
++        el.select();
++        try { document.execCommand('copy'); showResult(text.switchCopied, true); } catch (e) {}
++    });
+     $(refreshAll);
++    $(refreshSwitchHint);
+ })();
+ //]]></script>
+ 
+diff --git a/po/zh_Hans/oaf.po b/po/zh_Hans/oaf.po
+index bcef53f..b1f5720 100644
+--- a/po/zh_Hans/oaf.po
++++ b/po/zh_Hans/oaf.po
+@@ -2016,3 +2016,51 @@ msgstr "完成"
+ 
+ msgid "Failed"
+ msgstr "失败"
++
++msgid "Generation Switch"
++msgstr "世代切换"
++
++msgid "Current Generation"
++msgstr "当前世代"
++
++msgid "APK Directory"
++msgstr "APK 目录"
++
++msgid "Command"
++msgstr "命令"
++
++msgid "Copy"
++msgstr "复制"
++
++msgid "Check Directory"
++msgstr "检查目录"
++
++msgid "The legacy (appfilter) and fwx suites share the same paths and cannot be installed together. Put the target apks into a directory on the device, then run the command below over SSH. This page only checks the directory and never installs anything."
++msgstr "旧世代（appfilter）与新世代（fwx）共用同一批文件路径，不能同时安装。把目标 apk 放到设备上的某个目录，然后用 SSH 执行下方命令。本页面只检查目录，不会执行安装。"
++
++msgid "Legacy generation (appfilter, luci-app-appfilter)"
++msgstr "旧世代（appfilter、luci-app-appfilter）"
++
++msgid "New generation (fwx, luci-app-oaf)"
++msgstr "新世代（fwx、luci-app-oaf）"
++
++msgid "No OAF suite detected"
++msgstr "未检测到 OAF 套件"
++
++msgid "oaf-switch not found, reinstall the OAF suite first"
++msgstr "未找到 oaf-switch，请先重装 OAF 套件"
++
++msgid "The directory also contains the other generation"
++msgstr "目录中还混有另一世代的包"
++
++msgid "Missing packages"
++msgstr "缺少软件包"
++
++msgid "All apks found. Run the command below over SSH"
++msgstr "所需 apk 齐全，请用 SSH 执行下方命令"
++
++msgid "Check failed"
++msgstr "检查失败"
++
++msgid "Command copied"
++msgstr "命令已复制"

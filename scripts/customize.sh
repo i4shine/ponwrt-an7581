@@ -177,6 +177,9 @@ grep -q 'oaf-offload restore' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { e
 grep -q '"fwx"' "$OAF_LUCI/luasrc/controller/appfilter.lua" && { echo "::error::luci 控制器仍残留 fwx 私有旁路调用"; exit 1; }
 grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
 grep -q 'msgid "saved original"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含让路中文条目"; exit 1; }
+grep -q 'oaf_switch_hint' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含世代切换 leaf"; exit 1; }
+grep -q 'oafSwitchCmd' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含世代切换区块"; exit 1; }
+grep -q 'msgid "Generation Switch"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含世代切换中文条目"; exit 1; }
 
 # 8.1.1 两代共用的整机切换工具 /usr/bin/oaf-switch
 #       旧套也带一份，内容与新套（scripts/oaf-variants.sh 装进 appfilter-fwx）完全一致：
@@ -223,6 +226,12 @@ if [ -d "$OAF_FEED/luci-app-oaf/.git" ] || [ -d "$OAF_FEED/.git" ]; then
         || { echo "::error::luci-app-oaf 未含卸载守卫 leaf"; exit 1; }
     grep -q 'auto-restore-offload' "$OAF_FEED/luci-app-oaf/luasrc/view/oaf/advanced.htm" \
         || { echo "::error::luci-app-oaf 视图未含恢复开关"; exit 1; }
+    grep -q 'get_switch_hint' "$OAF_FEED/luci-app-oaf/luasrc/controller/oaf_advanced.lua" \
+        || { echo "::error::luci-app-oaf 未含世代切换 leaf"; exit 1; }
+    grep -q 'switch-cmd' "$OAF_FEED/luci-app-oaf/luasrc/view/oaf/advanced.htm" \
+        || { echo "::error::luci-app-oaf 视图未含世代切换区块"; exit 1; }
+    grep -q 'msgid "Generation Switch"' "$OAF_FEED/luci-app-oaf/po/zh_Hans/oaf.po" \
+        || { echo "::error::luci-app-oaf po 未含世代切换中文条目"; exit 1; }
     echo ">>> luci-app-oaf 卸载守卫补丁校验通过"
 else
     # 未引入 oaf feed 的工作流（如 legacy 包流）不编 luci-app-oaf，跳过属正常

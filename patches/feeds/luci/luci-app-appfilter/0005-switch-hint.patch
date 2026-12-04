@@ -1,0 +1,275 @@
+diff --git a/luasrc/controller/appfilter.lua b/luasrc/controller/appfilter.lua
+index 77550af..3d6ce76 100644
+--- a/luasrc/controller/appfilter.lua
++++ b/luasrc/controller/appfilter.lua
+@@ -53,6 +53,7 @@ function index()
+ 	entry({"admin", "network", "cmd"}, call("handle_cmd"), nil).leaf = true
+ 	entry({"admin", "network", "oaf_offload"}, call("oaf_offload"), nil).leaf = true
+ 	entry({"admin", "network", "oaf_offload_auto"}, call("oaf_offload_auto"), nil).leaf = true
++	entry({"admin", "network", "oaf_switch_hint"}, call("oaf_switch_hint"), nil).leaf = true
+ 
+ 
+ 	entry({"admin", "appfilter", "feature", "info"}, call("get_feature_info"), nil).leaf = true
+@@ -408,6 +409,117 @@ function oaf_offload_auto()
+ 	u:commit("appfilter")
+ 	luci.http.write_json({ code = 0 })
+ end
++
++-- ===========================================================================
++-- PonWrt: 世代切换提示（只读，不执行任何安装动作）
++--
++-- 两代 OpenAppFilter（appfilter / fwx）共用 /usr/bin/oafd、oaf.ko、
++-- /etc/config/appfilter 等路径，同一台设备只能装一套。切换必须离线进行：
++-- 先把目标套 apk 放进一个目录，再执行 /usr/bin/oaf-switch to-fwx|to-legacy <dir>。
++--
++-- 本端点只做两件事：报告当前世代、检查目录里的 apk 是否齐，并把命令文本
++-- 交给前端复制。真正的切换留给 SSH —— 因为切换过程会把本界面所属的包删掉，
++-- 在网页里点按钮执行，页面中途就没了，失败也看不到日志。
++-- ===========================================================================
++function oaf_switch_hint()
++	luci.http.prepare_content("application/json")
++	local fs = require "nixio.fs"
++
++	local function pkg_installed(name)
++		local f = io.open("/lib/apk/db/installed", "r")
++		if not f then return false end
++		local found = false
++		for line in f:lines() do
++			if line == "P:" .. name then
++				found = true
++				break
++			end
++		end
++		f:close()
++		return found
++	end
++
++	local cur
++	if pkg_installed("appfilter-fwx") then
++		cur = "fwx"
++	elseif pkg_installed("appfilter") then
++		cur = "legacy"
++	else
++		cur = "none"
++	end
++	local target = cur == "fwx" and "legacy" or "fwx"
++
++	local dir = luci.http.formvalue("dir")
++	if not dir or dir == "" then
++		dir = target == "fwx" and "/tmp/oaf-fwx" or "/tmp/oaf-legacy"
++	end
++	-- 目录名会原样拼进给用户复制的命令，只放行不含空白与 shell 元字符的绝对路径
++	if not dir:match("^/[%w%._/%-]+$") then
++		luci.http.write_json({ code = -1, message = "invalid dir" })
++		return
++	end
++	dir = dir:gsub("/+$", "")
++	if dir == "" then dir = "/" end
++
++	local need
++	if target == "fwx" then
++		need = { "kmod-oaf-fwx", "appfilter-fwx", "luci-app-oaf" }
++	else
++		need = { "kmod-oaf", "appfilter", "luci-app-appfilter" }
++	end
++
++	-- nixio.fs.glob 是模式匹配（glob(pat, path)->bool），列目录必须用 fs.dir
++	local files = {}
++	if fs.access(dir) then
++		local ok, iter = pcall(fs.dir, dir)
++		if ok and iter then
++			for name in iter do files[#files + 1] = name end
++		end
++	end
++	local function has_apk(prefix)
++		for _, name in ipairs(files) do
++			if name:sub(1, #prefix + 1) == prefix .. "-" and name:sub(-4) == ".apk" then
++				return true
++			end
++		end
++		return false
++	end
++
++	local missing = {}
++	for _, n in ipairs(need) do
++		if not has_apk(n) then
++			missing[#missing + 1] = n
++		end
++	end
++
++	-- 目录里混进另一套的 kmod，apk add 会把两套一起装，必然打架
++	local mixed = nil
++	for _, name in ipairs(files) do
++		local rest = name:match("^kmod%-oaf%-(.+)%.apk$")
++		if rest then
++			if rest:match("^%d") then
++				if target == "fwx" then mixed = "kmod-oaf" end
++			elseif rest:match("^fwx%-%d") then
++				if target == "legacy" then mixed = "kmod-oaf-fwx" end
++			end
++		end
++	end
++
++	luci.http.write_json({
++		code = 0,
++		data = {
++			current = cur,
++			target = target,
++			dir = dir,
++			missing = missing,
++			mixed = mixed,
++			ready = (#missing == 0 and not mixed) and true or false,
++			switch_present = fs.access("/usr/bin/oaf-switch") and true or false,
++			cmd = "oaf-switch to-" .. target .. " " .. dir
++		}
++	})
++end
++
+ function handle_cmd()
+ 	local json = require "luci.jsonc"
+ 	luci.http.prepare_content("application/json")
+diff --git a/luasrc/view/admin_network/advance.htm b/luasrc/view/admin_network/advance.htm
+index 8d55c91..a55875b 100644
+--- a/luasrc/view/admin_network/advance.htm
++++ b/luasrc/view/admin_network/advance.htm
+@@ -117,6 +117,7 @@
+ 		function init_data() {
+ 			getAppFilterAdvData();
+ 			getOffloadStatus();
++			checkOafSwitch();
+ 		}
+         function showSuccessMessage(message = '<%:Settings saved successfully%>') {
+ 			const modal = document.getElementById('modal');
+@@ -200,6 +201,46 @@
+             });
+         }
+ 
++        function checkOafSwitch() {
++            var dir = document.getElementById('oafSwitchDir').value;
++            var info = document.getElementById('oafSwitchInfo');
++            var cmdEl = document.getElementById('oafSwitchCmd');
++            var genEl = document.getElementById('oafSwitchGen');
++            new XHR().get('<%=url('admin/network/oaf_switch_hint')%>', { dir: dir },
++            function (x, data) {
++                if (!data || data.code !== 0 || !data.data) {
++                    info.textContent = '<%:Check failed%>';
++                    cmdEl.value = '';
++                    return;
++                }
++                var d = data.data;
++                cmdEl.value = d.cmd || '';
++                if (d.current === 'fwx') {
++                    genEl.textContent = '<%:New generation (fwx, luci-app-oaf)%>';
++                } else if (d.current === 'legacy') {
++                    genEl.textContent = '<%:Legacy generation (appfilter, luci-app-appfilter)%>';
++                } else {
++                    genEl.textContent = '<%:No OAF suite detected%>';
++                }
++                if (!d.switch_present) {
++                    info.textContent = '<%:oaf-switch not found, reinstall the OAF suite first%>';
++                } else if (d.mixed) {
++                    info.textContent = '<%:The directory also contains the other generation%>' + ': ' + d.mixed;
++                } else if (d.missing && d.missing.length) {
++                    info.textContent = '<%:Missing packages%>' + ': ' + d.missing.join(', ');
++                } else {
++                    info.textContent = '<%:All apks found. Run the command below over SSH%>';
++                }
++            });
++        }
++
++        function copyOafSwitchCmd() {
++            var el = document.getElementById('oafSwitchCmd');
++            if (!el.value) return;
++            el.select();
++            try { document.execCommand('copy'); showSuccessMessage('<%:Command copied%>'); } catch (e) {}
++        }
++
+         function clearActiveTime() {
+             if (!confirm('<%:Are you sure you want to clear active time of all users?%>')) {
+                 return;
+@@ -356,6 +397,28 @@
+             <button type="button" class="submit-button" onclick="offloadApply('restore')" style="background-color: #1557b0;"><%:Restore Offloading%></button>
+         </div>
+ 
++        <div class="config-row">
++            <label class="config-label"><%:Generation Switch%></label>
++            <span id="oafSwitchGen" class="version-value">--</span>
++        </div>
++        <div class="desc">
++            <span><%:The legacy (appfilter) and fwx suites share the same paths and cannot be installed together. Put the target apks into a directory on the device, then run the command below over SSH. This page only checks the directory and never installs anything.%></span>
++        </div>
++        <div class="config-row">
++            <label for="oafSwitchDir" class="config-label"><%:APK Directory%></label>
++            <input type="text" id="oafSwitchDir" value="/tmp/oaf-fwx" style="width: 55%;">
++            <button type="button" class="submit-button" onclick="checkOafSwitch()"><%:Check Directory%></button>
++        </div>
++        <div class="config-row">
++            <label class="config-label"><%:Result%></label>
++            <span id="oafSwitchInfo" class="version-value">--</span>
++        </div>
++        <div class="config-row">
++            <label for="oafSwitchCmd" class="config-label"><%:Command%></label>
++            <input type="text" id="oafSwitchCmd" readonly="readonly" style="width: 55%;" onclick="this.select()">
++            <button type="button" class="submit-button" onclick="copyOafSwitchCmd()"><%:Copy%></button>
++        </div>
++
+         <div class="config-row">
+             <label for="lan_ifname" class="config-label"><%:LAN Interface%></label>
+             <input type="text" id="lan_ifname">
+diff --git a/po/zh_Hans/appfilter.po b/po/zh_Hans/appfilter.po
+index 94c80f6..1c6b88a 100644
+--- a/po/zh_Hans/appfilter.po
++++ b/po/zh_Hans/appfilter.po
+@@ -856,3 +856,51 @@ msgstr "失败"
+ 
+ msgid "saved original"
+ msgstr "（已保存原值）"
++
++msgid "Generation Switch"
++msgstr "世代切换"
++
++msgid "The legacy (appfilter) and fwx suites share the same paths and cannot be installed together. Put the target apks into a directory on the device, then run the command below over SSH. This page only checks the directory and never installs anything."
++msgstr "旧世代（appfilter）与新世代（fwx）共用同一批路径，不能同时安装。请先把目标套 apk 放到设备上的一个目录，再通过 SSH 执行下面的命令。本页面只检查目录内容，不会执行安装。"
++
++msgid "APK Directory"
++msgstr "APK 目录"
++
++msgid "Check Directory"
++msgstr "检查目录"
++
++msgid "Result"
++msgstr "检查结果"
++
++msgid "Command"
++msgstr "命令"
++
++msgid "Copy"
++msgstr "复制"
++
++msgid "Check failed"
++msgstr "检查失败"
++
++msgid "New generation (fwx, luci-app-oaf)"
++msgstr "新世代（fwx，luci-app-oaf）"
++
++msgid "Legacy generation (appfilter, luci-app-appfilter)"
++msgstr "旧世代（appfilter，luci-app-appfilter）"
++
++msgid "No OAF suite detected"
++msgstr "未检测到 OAF 套件"
++
++msgid "oaf-switch not found, reinstall the OAF suite first"
++msgstr "未找到 oaf-switch，请先重装 OAF 套件"
++
++msgid "The directory also contains the other generation"
++msgstr "目录里混有另一代的包"
++
++msgid "Missing packages"
++msgstr "缺少软件包"
++
++msgid "All apks found. Run the command below over SSH"
++msgstr "目录已就绪，请在 SSH 中执行下面的命令"
++
++msgid "Command copied"
++msgstr "命令已复制"
+\ No newline at end of file
