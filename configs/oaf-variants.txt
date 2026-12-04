@@ -1,0 +1,50 @@
+# ==============================================================================
+# OpenAppFilter 两代并存矩阵
+#   用途：AI 下载到某个 oaf/appfilter 相关 apk 后，按「包名」列查本表，即可在说明
+#   文档里写清它属于哪一代、必须与谁配对、与谁互斥、装完怎么自检。
+# ==============================================================================
+# 背景：上游 destan19/OpenAppFilter 在 commit 282ea051 把守护进程注册的 ubus 对象
+#       从 appfilter 改名为 fwx，配置命名空间也改成 fwx.*。固件里因此同时存在两代：
+#         旧世代  2026-04-20（PKG_SOURCE_VERSION 569f93bf），ubus 对象 appfilter
+#         新世代  fwx 世代（HEAD 282ea051），ubus 对象 fwx
+#       界面与守护跨过这次改名就会「页面字段全空 + 右下角加载失败」，所以必须成对装。
+#
+# 同一次固件编译同时产出两套 apk，但同一台设备只能装一套。两代共享以下路径，
+# apk 会按文件归属报冲突：
+#   /lib/modules/<ver>/oaf.ko        模块名都叫 oaf（obj-m += oaf.o）
+#   /etc/modules.d/oaf
+#   /usr/bin/oafd                    守护二进制同名
+#   /usr/bin/rule_manager
+#   /usr/bin/hnat.sh
+#   /etc/config/appfilter            配置同名，apk del 时保留 → 卸载再装会继承
+# 切换工具：/usr/bin/oaf-switch status | to-legacy <apk目录> | to-fwx <apk目录>
+#   两套包都带同一份脚本；它开头先把自己复制到 /tmp 再 exec，因为 apk del 会删掉它。
+#   顺序：停服务 → oaf-offload restore → apk del 旧套 → rmmod 校验 → 备份并删配置
+#         → apk add 目录内全部 apk → enable/start → 校验 ubus 对象与模块
+#
+# 列定义（竖线分隔，忽略 # 注释与空行）
+#   变体|包名|类型|配套包|互斥组|同代独有路径|ubus对象|界面入口|备注
+#   类型     kmod=内核模块  daemon=用户态守护  luci=界面  i18n=翻译
+#   配套包   同代必须一起装，逗号分隔
+#   互斥组   同组任意两行不能同时安装
+# ------------------------------------------------------------------------------
+legacy|kmod-oaf|kmod|appfilter,luci-app-appfilter|oaf|/lib/modules/<ver>/oaf.ko,/etc/modules.d/oaf|-|服务→OAF 行为管理|旧世代内核模块，老 netlink 协议；固件流编，=m 只发 apk、不进镜像
+legacy|appfilter|daemon|kmod-oaf,luci-app-appfilter|oaf|/usr/bin/oafd,/usr/bin/rule_manager,/usr/bin/hnat.sh,/usr/bin/oaf-offload,/etc/init.d/appfilter,/etc/config/appfilter|appfilter|服务→OAF 行为管理|旧世代守护；带卸载守卫 oaf-offload（on/restore/status，状态存 /etc/oaf-offload.state）
+legacy|luci-app-appfilter|luci|appfilter|oaf|-|-|服务→OAF 行为管理|旧世代界面；已补硬件卸载开关（高级设置页两个复选框 + 状态行 + 手动关/恢复）
+legacy|luci-i18n-appfilter-zh-cn|i18n|luci-app-appfilter|oaf|-|-|服务→OAF 行为管理|旧世代中文；缺它界面显示英文
+fwx|kmod-oaf-fwx|kmod|appfilter-fwx,luci-app-oaf|oaf|/lib/modules/<ver>/oaf.ko,/etc/modules.d/oaf|-|服务→OAF 行为管理|新世代内核模块（FWX_NL_MSG_*，特征库 #format v4.0）；由 scripts/oaf-variants.sh 从上游 oaf/ 派生
+fwx|appfilter-fwx|daemon|kmod-oaf-fwx,luci-app-oaf|oaf|/usr/bin/oafd,/usr/bin/rule_manager,/usr/bin/hnat.sh,/usr/bin/oaf-offload-fwx,/usr/bin/oaf-switch,/etc/init.d/appfilter-fwx,/etc/config/appfilter|fwx|服务→OAF 行为管理|新世代守护，ubus 对象 fwx；init 改名 appfilter-fwx 以区分服务；启动强制 reload 模块
+fwx|luci-app-oaf|luci|appfilter-fwx|oaf|-|-|服务→OAF 行为管理|新世代界面（上游 HEAD 282ea051）；已补可逆卸载开关，与上游 Auto Disable Acceleration 互斥
+fwx|luci-i18n-oaf-zh-cn|i18n|luci-app-oaf|oaf|-|-|服务→OAF 行为管理|新世代中文；缺它界面显示英文
+# ------------------------------------------------------------------------------
+# 装完自检（两代通用）
+#   ubus list | grep -E '^(appfilter|fwx)$'   旧世代出 appfilter，新世代出 fwx
+#   lsmod | grep '^oaf '                       模块已加载
+#   uci get appfilter.@appfilter[0].enable     两代都读写 /etc/config/appfilter
+#
+# 已知失败模式
+#   页面字段全空 + 右下角加载失败  界面与守护不同代，ubus 对象名对不上
+#   装了新套却只有 appfilter 对象  旧 oafd 进程残留（apk 无 uninstall 脚本，不停服务），
+#                                 用 oaf-switch 切换或重启
+#   停用 OAF 后 firewall 仍为 0    /etc/oaf-offload.state 遗留，先 oaf-offload restore
+#                                 再卸载，否则新套会把 0 当原值存档

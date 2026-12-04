@@ -177,7 +177,57 @@ grep -q 'oaf-offload restore' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { e
 grep -q '"fwx"' "$OAF_LUCI/luasrc/controller/appfilter.lua" && { echo "::error::luci 控制器仍残留 fwx 私有旁路调用"; exit 1; }
 grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
 grep -q 'msgid "saved original"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含让路中文条目"; exit 1; }
+
+# 8.1.1 两代共用的整机切换工具 /usr/bin/oaf-switch
+#       旧套也带一份，内容与新套（scripts/oaf-variants.sh 装进 appfilter-fwx）完全一致：
+#       切到哪一套都还能用同一条命令切回来。apk 的 prerm / rmmod / firewall 还原
+#       全靠它串起来，具体顺序见脚本头部注释。
+OAF_SWITCH_SRC="$TOP_DIR/patches/oaf-variants/oaf-switch"
+[ -f "$OAF_SWITCH_SRC" ] || { echo "::error::缺少 $OAF_SWITCH_SRC"; exit 1; }
+cp -f "$OAF_SWITCH_SRC" "$OAF_PKG/files/oaf-switch"
+chmod +x "$OAF_PKG/files/oaf-switch"
+python3 - "$OAF_PKG/Makefile" <<'PYEOF'
+import sys, io
+p = sys.argv[1]
+s = io.open(p, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+anchor = "\t$(INSTALL_BIN) ./files/appfilter.init $(1)/etc/init.d/appfilter\n"
+assert anchor in s, "open-app-filter Makefile 里找不到 appfilter.init 安装行"
+if "./files/oaf-switch" not in s:
+    s = s.replace(anchor, anchor + "\t$(INSTALL_BIN) ./files/oaf-switch $(1)/usr/bin/\n", 1)
+    io.open(p, "w", encoding="utf-8", newline="\n").write(s)
+    print("    + 已在 open-app-filter install 段加入 oaf-switch")
+else:
+    print("    = oaf-switch 已存在，跳过")
+PYEOF
+grep -q './files/oaf-switch' "$OAF_PKG/Makefile" || { echo "::error::appfilter Makefile 未引用 oaf-switch"; exit 1; }
+echo ">>> oaf-switch 已随旧套 appfilter 发布（与新套同一份）"
+
 echo ">>> OAF 让路补丁校验通过：脚本 / init 挂钩 / 控制器 leaf / 视图控件 / 中文条目均已落地"
+
+# 8.2 destan19 上游（fwx 世代）luci-app-oaf：卸载守卫（可逆关闭硬件卸载）
+#     上游只有单向 disable_hnat（hnat.sh 直接改写 firewall 并 commit，原值丢失），
+#     本补丁加「保存原值 / 停止时恢复」与手动开关，后端由 appfilter-fwx 包里的
+#     /usr/bin/oaf-offload-fwx 承担（见 scripts/oaf-variants.sh）。
+#     oaf feed 的包目录只有一层（feeds/oaf/luci-app-oaf），与 packages/luci 的
+#     两级分组不同，所以单独处理：切到 feed 仓根，用 --directory 指到包目录。
+OAF_FEED="./feeds/oaf"
+if [ -d "$OAF_FEED/luci-app-oaf/.git" ] || [ -d "$OAF_FEED/.git" ]; then
+    for p in "$TOP_DIR"/patches/feeds/oaf/luci-app-oaf/*.patch; do
+        [ -f "$p" ] || continue
+        echo "--> Applying $(basename "$p") to oaf/luci-app-oaf..."
+        ( cd "$OAF_FEED" && git apply --check --directory=luci-app-oaf "$p" && git apply --directory=luci-app-oaf "$p" ) \
+            || { echo "::error::oaf feed 补丁未应用：$(basename "$p")"; exit 1; }
+    done
+    ./scripts/feeds install -p oaf -f || true
+    grep -q 'auto_restore_offload' "$OAF_FEED/luci-app-oaf/luasrc/controller/oaf_advanced.lua" \
+        || { echo "::error::luci-app-oaf 未含卸载守卫 leaf"; exit 1; }
+    grep -q 'auto-restore-offload' "$OAF_FEED/luci-app-oaf/luasrc/view/oaf/advanced.htm" \
+        || { echo "::error::luci-app-oaf 视图未含恢复开关"; exit 1; }
+    echo ">>> luci-app-oaf 卸载守卫补丁校验通过"
+else
+    # 未引入 oaf feed 的工作流（如 legacy 包流）不编 luci-app-oaf，跳过属正常
+    echo "[WARN] feeds/oaf 不存在，跳过 luci-app-oaf 卸载守卫补丁"
+fi
 
 ./scripts/feeds install -p packages -f || true
 ./scripts/feeds install -p luci -f || true

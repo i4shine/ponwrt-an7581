@@ -85,6 +85,14 @@ package/feeds/packages/open-app-filter|appfilter|required
 # LuCI 界面（DEPENDS +appfilter +luci-compat）：只作为独立包发布，不进固件镜像。
 package/feeds/luci/luci-app-appfilter|luci-app-appfilter|required
 
+# ---- OAF 新世代用户态守护 oafd（destan19 上游 HEAD，ubus 对象 fwx）----
+# 目录 package/appfilter-fwx 由 scripts/oaf-variants.sh 在 customize.sh 阶段派生：
+# 源是 OpenAppFilter 仓库的 open-app-filter/，包名改 appfilter-fwx、init 改
+# appfilter-fwx.init，避免与旧世代 appfilter 同路径互相覆盖。两代互斥，设备二选一。
+# 内核侧配固件流编出的 kmod-oaf-fwx（本流程不编 kmod，+kmod-oaf-fwx 依赖会被摘掉）。
+# 附带 /usr/bin/oaf-offload-fwx：可逆地关/开硬件卸载（上游 hnat.sh 只会单向关掉）。
+package/appfilter-fwx|appfilter-fwx|required
+
 # ---- Docker 运行时（dockerd/docker/containerd/runc/tini）----
 # 【不在包流】dockerd 依赖 iptables（虚拟名），包流里会解析成 iptables-zz-legacy 并连带
 # firewall/fullconenat 这些要内核树的包，编不过；整链改由固件流编（configs/features/kmod-repo.config）

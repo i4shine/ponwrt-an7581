@@ -32,9 +32,14 @@ package/feeds/homeproxy/luci-app-homeproxy|luci-app-homeproxy|required
 package/feeds/packages/ksmbd-tools|ksmbd-tools|required
 package/feeds/luci/luci-app-ksmbd|luci-app-ksmbd|required
 
-# ---- OpenAppFilter 界面（appfilter 用户态与 kmod-oaf 都不在这里）----
-# appfilter 已移交 incremental 包流（B 案）：包流摘掉 +kmod-oaf 与 Makefile 里的
-# oaf.ko 编译段，只出用户态 apk；kmod-oaf 由固件流编。这里只编 LuCI 界面。
+# ---- OpenAppFilter 界面（两代并存，设备上二选一；矩阵见 configs/oaf-variants.txt）----
+# 旧世代（appfilter 时代）：luci-app-appfilter + appfilter + kmod-oaf（ubus 对象 appfilter）
+# 新世代（fwx 时代，destan19 HEAD 282ea051）：luci-app-oaf + appfilter-fwx + kmod-oaf-fwx
+#   （同一个 oafd 二进制，只是 ubus 对象改名为 fwx）
+# 两代都提供 /lib/modules/<ver>/oaf.ko 与 /etc/modules.d/oaf，文件路径重叠，同一台设备
+# 只能装一套，且都不进固件镜像。appfilter/kmod-oaf 走 incremental 包流（B 案：包流摘掉
+# +kmod-oaf 与 oaf.ko 编译段，只出用户态 apk）；appfilter-fwx/kmod-oaf-fwx 由
+# scripts/oaf-variants.sh 在固件流派生。这里只编 LuCI 界面。
 package/feeds/oaf/luci-app-oaf|luci-app-oaf|required
 
 # ---- OpenClash / SQM：不进固件镜像，只出独立 apk
