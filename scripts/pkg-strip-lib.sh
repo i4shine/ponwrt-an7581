@@ -48,6 +48,11 @@ strip_embedded_kernel_build() {
 # 与 /lib/modules/$(uname -r)/modules.builtin，不发任何网络请求。
 # 注入点必须在 $(eval $(call BuildPackage,<apk>)) 之前，否则 eval 读不到；
 # 已自带 postinst 的包跳过（不覆盖包自己的钩子）。
+# 两种落点：
+#   1) 包自己的 Makefile 里有 $(eval $(call BuildPackage,<apk>)) → 插在它前面；
+#   2) luci.mk 聚合包（luci-app-*）/多子包包：没有这行，BuildPackage 是 include 时
+#      由 luci.mk 内部 eval 的 → 插在第一个 include 之前（define 只是变量赋值，
+#      放在最前面无害，且一定早于 eval）。
 inject_kmod_hint() {
   local path="$1" apk="$2"
   local mk="$path/Makefile"
@@ -59,8 +64,13 @@ inject_kmod_hint() {
     echo "::warning::$apk 已自带 postinst，跳过 kmod 提示注入（该包装完不会打印缺失 kmod）"
     return 0
   fi
-  if ! grep -qF "\$(eval \$(call BuildPackage,${apk}))" "$mk"; then
-    echo "::warning::$apk 未见 \$(eval \$(call BuildPackage,${apk}))（luci.mk 聚合包等情况），跳过 kmod 提示注入"
+  local mode=""
+  if grep -qF "\$(eval \$(call BuildPackage,${apk}))" "$mk"; then
+    mode="anchor"
+  elif grep -qE '^[[:space:]]*include[[:space:]]' "$mk"; then
+    mode="include"
+  else
+    echo "::warning::$apk 既无 \$(eval \$(call BuildPackage,${apk})) 也无 include 行，跳过 kmod 提示注入"
     return 0
   fi
   {
@@ -70,16 +80,26 @@ inject_kmod_hint() {
     printf '/usr/sbin/kmod-depcheck check %s >&2 || true\n' "$apk"
     printf 'endef\n\n'
   } > /tmp/kmod-postinst.mk
-  awk -v blk=/tmp/kmod-postinst.mk \
-      -v anchor="\$(eval \$(call BuildPackage,$apk))" '
-    !done && index($0, anchor) {
-      while ((getline l < blk) > 0) print l
-      close(blk); done=1
-    }
-    { print }
-  ' "$mk" > "$mk.inj" && mv "$mk.inj" "$mk"
+  if [ "$mode" = "anchor" ]; then
+    awk -v blk=/tmp/kmod-postinst.mk \
+        -v anchor="\$(eval \$(call BuildPackage,$apk))" '
+      !done && index($0, anchor) {
+        while ((getline l < blk) > 0) print l
+        close(blk); done=1
+      }
+      { print }
+    ' "$mk" > "$mk.inj" && mv "$mk.inj" "$mk"
+  else
+    awk -v blk=/tmp/kmod-postinst.mk '
+      !done && /^[[:space:]]*include[[:space:]]/ {
+        while ((getline l < blk) > 0) print l
+        close(blk); done=1
+      }
+      { print }
+    ' "$mk" > "$mk.inj" && mv "$mk.inj" "$mk"
+  fi
   if grep -q "^define Package/${apk}/postinst" "$mk"; then
-    echo ">>> 已注入 kmod 依赖提示：$apk（装机时打印缺失的 kmod，离线可用）"
+    echo ">>> 已注入 kmod 依赖提示：$apk（落点 ${mode}，装机时打印缺失的 kmod，离线可用）"
   else
     echo "::warning::$apk 注入后未见 postinst 段，注入可能失败"
   fi
