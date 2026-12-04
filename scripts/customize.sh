@@ -174,7 +174,11 @@ grep -q 'oaf_offload' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::e
 grep -q 'visit_obj and visit_obj.dev_list' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 visit_list 空值兜底"; exit 1; }
 grep -q 'appfilter", "class_list"' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未改调本机 class_list 后端"; exit 1; }
 grep -q 'oaf-offload restore' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含 enable=0 自动 restore 联动"; exit 1; }
-grep -q '"fwx"' "$OAF_LUCI/luasrc/controller/appfilter.lua" && { echo "::error::luci 控制器仍残留 fwx 私有旁路调用"; exit 1; }
+# 只拦真正的 ubus 私有旁路（旧世代 ubus 对象名是 appfilter）；"fwx" 作为世代标识是正常用法
+{ grep -qF 'ubus call fwx' "$OAF_LUCI/luasrc/controller/appfilter.lua" \
+  || grep -qF '"fwx", "common"' "$OAF_LUCI/luasrc/controller/appfilter.lua" \
+  || grep -qF "'fwx', 'common'" "$OAF_LUCI/luasrc/controller/appfilter.lua"; } \
+    && { echo "::error::luci 控制器仍残留 fwx 私有旁路调用"; exit 1; }
 grep -q 'getOffloadStatus' "$OAF_LUCI/luasrc/view/admin_network/advance.htm" || { echo "::error::luci 视图未含让路控件"; exit 1; }
 grep -q 'msgid "saved original"' "$OAF_LUCI/po/zh_Hans/appfilter.po" || { echo "::error::luci po 未含让路中文条目"; exit 1; }
 grep -q 'oaf_switch_hint' "$OAF_LUCI/luasrc/controller/appfilter.lua" || { echo "::error::luci 控制器未含世代切换 leaf"; exit 1; }
