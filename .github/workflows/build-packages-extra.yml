@@ -521,7 +521,10 @@ jobs:
               fi
               # 前端包（luci-app-*）自己通常不写 +kmod，依赖由后端包承担，所以不能等
               # $hits 非空才注入；只要映射表里有这个 apk 就注入（装了才提示，映射表没写相当于跳过）。
-              if [ -f "$KMOD_MAP" ] && grep -q "^${apk}|" "$KMOD_MAP"; then
+              # 映射表用「已安装包名」作键，清单第二列可能是别名（ksmbd-tools → ksmbd-server），
+              # 查表前先归一化，否则别名条目永远命中不到、提示漏注入（r76 实证）。
+              apk_real=$(real_pkg_name "$apk")
+              if [ -f "$KMOD_MAP" ] && grep -q "^${apk_real}|" "$KMOD_MAP"; then
                 inject_kmod_hint "$path" "$apk"
               fi
               [ -n "$hits" ] || continue

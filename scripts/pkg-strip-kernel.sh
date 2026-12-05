@@ -56,7 +56,10 @@ for manifest in configs/pon-userspace-packages.txt configs/pon-extra-packages.tx
     # 前端包（luci-app-appfilter / luci-app-camlive 这类）自己只写 +后端 依赖，
     # +kmod 写在后端包里，用旧条件（hits 非空）永远够不到它们；
     # 映射表里没有的包不注入（装了也不会打印，kmod-depcheck 无映射直接静默跳过）。
-    if [ -f "$KMOD_MAP" ] && grep -q "^${apk}|" "$KMOD_MAP"; then
+    # 映射表用「已安装包名」作键，清单第二列可能是别名（ksmbd-tools → ksmbd-server），
+    # 所以查表前先归一化，否则别名条目永远命中不到（r76 实证）。
+    apk_real=$(real_pkg_name "$apk")
+    if [ -f "$KMOD_MAP" ] && grep -q "^${apk_real}|" "$KMOD_MAP"; then
       inject_kmod_hint "$path" "$apk"
     fi
     [ -n "$hits" ] || continue
